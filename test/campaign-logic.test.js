@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
   escapeHtml, validateCampaign, isCampaignFinished, isCampaignBadgeOrQuest,
-  sortCampaignsByPriority, pickTrackedDrop
+  sortCampaignsByPriority, pickTrackedDrop, campaignFeasibility, shouldPreempt
 } = require('../src/campaign-logic');
 
 const NOW = new Date('2026-06-15T12:00:00Z');
@@ -157,4 +157,34 @@ test('sortCampaignsByPriority: rank, then linked first, then least slack', () =>
   ];
   const order = sortCampaignsByPriority(list, ['D'], 'smart', now).map(c => c.id);
   assert.deepEqual(order, ['ranked', 'urgent', 'relaxed', 'unlinked-urgent']);
+});
+
+test('campaignFeasibility: ok, tight, partial, impossible, done', () => {
+  // ends 2026-06-30, now 2026-06-15: plenty of time
+  assert.equal(campaignFeasibility(campaign([drop('a', 120)]), NOW).state, 'ok');
+  const soon = (drops) => campaign(drops, { fields: { endAt: '2026-06-15T16:00:00Z' } }); // 4 h left
+  assert.equal(campaignFeasibility(soon([drop('a', 120)]), NOW).state, 'tight');
+  const p = campaignFeasibility(soon([drop('a', 120), drop('b', 600)]), NOW);
+  assert.deepEqual([p.state, p.feasible, p.total], ['partial', 1, 2]);
+  assert.equal(campaignFeasibility(soon([drop('a', 600)]), NOW).state, 'impossible');
+  // progress counts: 600 needed, 500 done -> 100 left fits in 4 h
+  assert.equal(campaignFeasibility(soon([drop('a', 600, { watched: 500 })]), NOW).state, 'tight');
+  assert.equal(campaignFeasibility(campaign([drop('a', 60, { claimed: true })]), NOW).state, 'done');
+  // a drop with its own earlier end
+  const own = drop('a', 300);
+  own.endAt = '2026-06-15T13:00:00Z';
+  assert.equal(campaignFeasibility(campaign([own]), NOW).state, 'impossible');
+});
+
+test('shouldPreempt: finish a reward that is well under way', () => {
+  const far = campaign([drop('x', 600)], { id: 'cand', fields: { endAt: '2026-07-05T00:00:00Z' } });
+  // 102 of 180 done: keep it
+  assert.equal(shouldPreempt(campaign([drop('a', 180, { watched: 102 })]), far, NOW).preempt, false);
+  // barely started 4 h reward: switch
+  assert.equal(shouldPreempt(campaign([drop('a', 240, { watched: 5 })]), far, NOW).preempt, true);
+  // nothing watched: switch
+  assert.equal(shouldPreempt(campaign([drop('a', 180)]), far, NOW).preempt, true);
+  // the other campaign ends in 2 h and needs 100 min: it cannot wait for 78 more minutes
+  const urgent = campaign([drop('x', 100)], { id: 'u', fields: { endAt: '2026-06-15T14:00:00Z' } });
+  assert.equal(shouldPreempt(campaign([drop('a', 180, { watched: 102 })]), urgent, NOW).preempt, true);
 });

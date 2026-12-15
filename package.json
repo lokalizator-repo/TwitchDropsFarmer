@@ -1,6 +1,6 @@
 {
   "name": "twitch-drop-farmer",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Auto Farm Twitch Drops Dashboard",
   "main": "src/main.js",
   "scripts": {

@@ -178,6 +178,14 @@ function createTray() {
   });
 }
 
+// Progress of the reward being farmed on the app's taskbar button; -1 removes it
+ipcMain.on('taskbar-progress', (event, value) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const v = Number(value);
+  if (!Number.isFinite(v) || v < 0) mainWindow.setProgressBar(-1);
+  else mainWindow.setProgressBar(Math.min(1, v), { mode: 'normal' });
+});
+
 ipcMain.on('update-tray-tooltip', (event, text) => {
   if (tray) {
     tray.setToolTip(`Twitch Drops Farmer\n${String(text || '').substring(0, 100)}`);

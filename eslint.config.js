@@ -4,7 +4,7 @@ const globals = require('globals');
 // Functions campaign-logic.js puts on `window` for renderer.js (plain <script> tags, no bundler)
 const campaignLogicGlobals = Object.fromEntries([
   'escapeHtml', 'isSubOnlyDrop', 'farmableDrops', 'isCampaignFinished', 'isCampaignBadgeOrQuest',
-  'validateCampaign', 'sortCampaignsByPriority', 'pickTrackedDrop', 'isDropClaimable', 'isClaimSuccessStatus', 'createProgressMonitor', 'needsAccountLink', 'remainingMinutes', 'slackMinutes'
+  'validateCampaign', 'sortCampaignsByPriority', 'pickTrackedDrop', 'isDropClaimable', 'isClaimSuccessStatus', 'createProgressMonitor', 'needsAccountLink', 'remainingMinutes', 'slackMinutes', 'campaignFeasibility', 'shouldPreempt'
 ].map(name => [name, 'readonly']));
 
 module.exports = [

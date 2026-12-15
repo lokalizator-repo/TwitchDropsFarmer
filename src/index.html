@@ -17,15 +17,17 @@
     <div class="header-brand">
       <img src="../assets/icon.png" alt="Logo">
       <span class="header-brand-title">Drops Farmer</span>
-      <span class="header-brand-version">v1.3</span>
+      <span class="header-brand-version" id="headerAppVersion">v1.4</span>
     </div>
 
     <!-- Persistent Active Farm Status Pill (Center Header) -->
     <div id="headerFarmWidget" class="header-farm-pill">
       <div class="header-farm-info">
         <span class="status-indicator red" id="headerFarmStatusDot"></span>
+        <img id="headerFarmIcon" class="header-farm-icon" alt="" hidden>
         <span id="headerFarmText" style="font-weight: 700; color: white;">Idle</span>
         <span id="headerFarmSubtext" style="color: var(--text-secondary); font-size: 11px;">— No active farm</span>
+        <span id="headerFarmDrop" class="header-farm-drop" hidden><span class="header-farm-drop-name"></span><span class="header-mini-track"><span class="header-mini-fill"></span></span><span class="header-farm-drop-mins"></span></span>
         <span id="stallStatus" style="display: inline-flex; align-items: center; margin-left: 4px;"></span>
       </div>
       <div class="header-farm-controls">
@@ -153,6 +155,9 @@
             <p style="color: var(--text-secondary); font-size: 13px;">Select a campaign or enable auto-farm.</p>
           </div>
         </div>
+
+        <!-- Farm statistics and recent rewards (kept locally) -->
+        <div id="hubStats" class="hub-stats"></div>
       </div>
 
       <!-- CAMPAIGNS VIEW -->
@@ -207,6 +212,7 @@
           </div>
         </header>
 
+        <div id="inventoryGameFilter" class="inventory-filter"></div>
         <div id="inventoryContainer" class="inventory-grid">
           <div style="text-align: center; padding: 40px; color: var(--text-secondary);">
             Loading your rewards...

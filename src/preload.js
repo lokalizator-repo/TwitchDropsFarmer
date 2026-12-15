@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   claimViaWindow: () => ipcRenderer.send('claim-via-window'),
   refreshIntegrityToken: () => ipcRenderer.send('refresh-integrity-token'),
   updateTrayTooltip: (text) => ipcRenderer.send('update-tray-tooltip', text),
+  setTaskbarProgress: (value) => ipcRenderer.send('taskbar-progress', value),
   minimizeToTray: () => ipcRenderer.send('minimize-to-tray'),
 
   // WebSocket

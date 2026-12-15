@@ -222,6 +222,61 @@
     }
 
     /**
+     * Can the campaign still be completed if farmed from now on without a break?
+     * Drops of a campaign earn minutes at the same time, each one up to its own end (or the campaign's).
+     *   state: 'done' | 'ok' | 'tight' (must start within TIGHT_SLACK_MIN) | 'partial' (only some
+     *          rewards still fit) | 'impossible' (none fits any more)
+     *   feasible / total: rewards that can still be earned / rewards left to earn
+     *   startByMs: latest moment to start so that every feasible reward still fits
+     */
+    const TIGHT_SLACK_MIN = 6 * 60;
+    function campaignFeasibility(c, now = new Date()) {
+        const t = now.getTime();
+        const campEnd = new Date(c && c.endAt).getTime();
+        let total = 0;
+        let feasible = 0;
+        let minSlack = Infinity;
+        for (const d of farmableDrops(c && c.timeBasedDrops)) {
+            if (d.self && d.self.isClaimed) continue;
+            const left = (d.requiredMinutesWatched || 0) - ((d.self && d.self.currentMinutesWatched) || 0);
+            if (left <= 0) continue;
+            total++;
+            const dropEnd = new Date(d.endAt).getTime();
+            const end = Math.min(Number.isNaN(campEnd) ? Infinity : campEnd, Number.isNaN(dropEnd) ? Infinity : dropEnd);
+            const slack = (end - t) / 60000 - left;
+            if (slack >= 0) {
+                feasible++;
+                minSlack = Math.min(minSlack, slack);
+            }
+        }
+        let state = 'ok';
+        if (total === 0) state = 'done';
+        else if (feasible === 0) state = 'impossible';
+        else if (feasible < total) state = 'partial';
+        else if (minSlack < TIGHT_SLACK_MIN) state = 'tight';
+        return { state, feasible, total, startByMs: Number.isFinite(minSlack) ? t + minSlack * 60000 : null };
+    }
+
+    /**
+     * Should the farm leave the current campaign for a higher-ranked one?
+     * A reward that is well under way is finished first (it would otherwise sit half done), unless
+     * the other campaign would run out of time while waiting.
+     *   STICKY_MAX_LEFT_MIN: "well under way" = at most this many minutes left, or half done
+     */
+    const STICKY_MAX_LEFT_MIN = 180;
+    function shouldPreempt(current, candidate, now = new Date()) {
+        const { drop } = pickTrackedDrop(current && current.timeBasedDrops);
+        if (!drop) return { preempt: true, reason: 'nothing in progress' };
+        const done = (drop.self && drop.self.currentMinutesWatched) || 0;
+        const left = drop.requiredMinutesWatched - done;
+        const underWay = done > 0 && (left <= STICKY_MAX_LEFT_MIN || done * 2 >= drop.requiredMinutesWatched);
+        if (!underWay) return { preempt: true, reason: 'current reward barely started' };
+        // Would the candidate still make it after we finish this reward (plus a margin)?
+        if (slackMinutes(candidate, now) < left + 30) return { preempt: true, reason: 'the other campaign would run out of time' };
+        return { preempt: false, drop, left };
+    }
+
+    /**
      * Farm order: priority list rank, then campaigns whose rewards can be claimed (account
      * linked or no link needed), then `secondary`:
      *   'smart'   - least time to spare first (ends soon and still needs many minutes)
@@ -290,6 +345,8 @@
         isCampaignBadgeOrQuest,
         validateCampaign,
         sortCampaignsByPriority,
-        pickTrackedDrop
+        pickTrackedDrop,
+        campaignFeasibility,
+        shouldPreempt
     };
 });
