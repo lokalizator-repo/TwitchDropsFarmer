@@ -13,7 +13,7 @@
   },
   "build": {
     "appId": "com.twitch.drops.farmer.pro",
-    "productName": "Twitch Drops Farmer PRO",
+    "productName": "Twitch Drops Farmer",
     "artifactName": "TwitchDropsFarmer_v${version}.${ext}",
     "directories": {
       "output": "dist"

@@ -2,7 +2,7 @@
  * Self-test: run the farm for a fixed time and write a report saying whether drops
  * really progress, and if not, why.
  *
- *   "Twitch Drops Farmer PRO.exe" --selftest [--selftest-minutes=10] [--selftest-mode=global|priority]
+ *   "Twitch Drops Farmer.exe" --selftest [--selftest-minutes=10] [--selftest-mode=global|priority]
  *                                 [--selftest-report=C:\path\report.json]
  *
  * Uses the account saved in the normal profile (log in once in the app beforehand).
