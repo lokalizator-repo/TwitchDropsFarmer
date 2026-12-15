@@ -5,8 +5,11 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
+    "test": "node --test \"test/*.test.js\"",
+    "lint": "eslint src test",
     "pack": "electron-builder --dir",
-    "dist": "electron-builder"
+    "dist": "electron-builder",
+    "selftest": "electron . --selftest --selftest-minutes=10"
   },
   "build": {
     "appId": "com.twitch.drops.farmer.pro",
@@ -24,9 +27,7 @@
           ]
         }
       ],
-      "icon": "assets/icon.png",
-      "signingHashAlgorithms": null,
-      "sign": null
+      "icon": "assets/icon.png"
     },
     "electronLanguages": [
       "en",
@@ -47,10 +48,13 @@
   "author": "Lokalizator",
   "license": "ISC",
   "dependencies": {
-    "ws": "^8.20.0"
+    "ws": "^8.23.2"
   },
   "devDependencies": {
-    "electron": "^32.0.0",
-    "electron-builder": "^24.13.3"
+    "@eslint/js": "^10.0.1",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0"
   }
 }

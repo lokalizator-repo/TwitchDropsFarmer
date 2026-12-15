@@ -24,10 +24,6 @@ const ICONS = {
 
 const getEl = (id) => document.getElementById(id);
 
-const loginBtn = getEl('loginBtn');
-const authStatusText = getEl('authStatusText');
-const authStatusIndicator = document.querySelector('#authStatusIndicator .status-indicator');
-const authSection = getEl('authSection');
 
 // Navigation
 const btnNavDashboard = getEl('btnNavDashboard');
@@ -46,28 +42,44 @@ const viewLogs = getEl('logsView');
 let ignoredGameNames = JSON.parse(localStorage.getItem('ignoredGameNames') || '[]');
 let ignoredCampaignIds = JSON.parse(localStorage.getItem('ignoredCampaignIds') || '[]');
 
-function encodeGameParam(str) {
-    if (!str) return '';
-    return encodeURIComponent(str).replace(/'/g, "%27").replace(/"/g, "%22");
+// escapeHtml, validateCampaign, isCampaignFinished, isCampaignBadgeOrQuest,
+// sortCampaignsByPriority and pickTrackedDrop come from campaign-logic.js.
+
+/** Same-origin attribute value: an http(s) image URL or nothing. */
+function safeImgUrl(url) {
+    if (!url) return '';
+    const s = String(url);
+    return /^https?:\/\//i.test(s) ? escapeHtml(s) : '';
 }
 
-function decodeGameParam(str) {
-    if (!str) return '';
-    try {
-        return decodeURIComponent(str);
-    } catch (e) {
-        return str;
+// ------------------------------------------------------------------
+// Delegated UI actions. The page has no inline event handlers (so the
+// Content-Security-Policy can forbid inline script): generated markup uses
+// data-action="name" data-arg="..." and this single listener dispatches them.
+// ------------------------------------------------------------------
+const UI_ACTIONS = {};
+
+document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-action]');
+    if (!el) return;
+    const handler = UI_ACTIONS[el.dataset.action];
+    if (!handler) return;
+    e.stopPropagation();
+    handler(el.dataset.arg, el, e);
+});
+
+// <img data-fallback="..."> replaces itself once when the image fails to load
+document.addEventListener('error', (e) => {
+    const img = e.target;
+    if (img && img.tagName === 'IMG' && img.dataset.fallback && !img.dataset.fellBack) {
+        img.dataset.fellBack = '1';
+        img.src = img.dataset.fallback;
     }
-}
+}, true);
 
-function escapeHtml(str) {
-    if (!str) return '';
-    return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
+function channelLinkHtml(login) {
+    const safe = escapeHtml(login);
+    return `<span class="streamer-link" title="Open twitch.tv/${safe} in browser" data-action="openChannel" data-arg="${safe}">@${safe}</span>`;
 }
 
 // Toast Notification System
@@ -82,6 +94,10 @@ function showToast(msg, type = 'info', duration = 3500) {
     if (recentToasts.has(key) && (now - recentToasts.get(key) < 2000)) {
         return; // Suppress duplicate notification within 2 seconds
     }
+    // Forget old keys so the map does not grow for the lifetime of the app
+    for (const [k, t] of recentToasts) {
+        if (now - t >= 2000) recentToasts.delete(k);
+    }
     recentToasts.set(key, now);
     
     const toast = document.createElement('div');
@@ -95,7 +111,7 @@ function showToast(msg, type = 'info', duration = 3500) {
     toast.innerHTML = `
         <div class="toast-content">
             <span style="display: inline-flex; align-items: center;">${icon}</span>
-            <span>${msg}</span>
+            <span>${escapeHtml(msg)}</span>
         </div>
         <button class="toast-close" title="Close">✕</button>
         <div class="toast-progress" style="animation-duration: ${duration}ms;"></div>
@@ -152,8 +168,7 @@ function toggleIgnoreCampaign(id) {
 
 window.toggleIgnoreCampaign = toggleIgnoreCampaign;
 
-function toggleIgnoreGame(gameNameOrEncoded) {
-    const gameName = decodeGameParam(gameNameOrEncoded);
+function toggleIgnoreGame(gameName) {
     if (!gameName) return;
     const nameLower = gameName.toLowerCase();
     
@@ -169,12 +184,13 @@ function toggleIgnoreGame(gameNameOrEncoded) {
     renderBannedGames();
     
     const currentActiveCamp = allCampaigns?.find(c => c.id === activeFarmingCampaignId);
-    if (currentActiveCamp && currentActiveCamp.game?.displayName?.toLowerCase() === nameLower) {
+    if (currentActiveCamp && ignoredGameNames.includes(nameLower) && currentActiveCamp.game?.displayName?.toLowerCase() === nameLower) {
         addLog(`[Ignore] Current farming game banned. Choosing next candidate...`, 'warn');
-        if (masterAutoFarmEnabled && farmAllMode) {
-             cycleCampaign(1, true);
+        if (masterAutoFarmEnabled) {
+            // Both modes: move on to the next eligible game instead of switching the farm off
+            advanceToNextCampaign();
         } else {
-             stopFarmAction(currentActiveCamp);
+            stopFarmAction(currentActiveCamp);
         }
     }
 }
@@ -199,10 +215,9 @@ function renderBannedGames() {
     
     container.innerHTML = ignoredGameNames.map(name => {
         const camp = allCampaigns.find(c => c.game?.displayName?.toLowerCase() === name.toLowerCase());
-        const miniImg = getGameImageUrl(camp?.game, 36, 48);
-        const imgTag = miniImg ? `<img src="${miniImg}" style="width:18px; height:24px; border-radius:3px; object-fit:cover;" onerror="this.onerror=null; this.src='https://static-cdn.jtvnw.net/ttv-boxart/488190-36x48.jpg'">` : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/></svg>';
-        
-        return `<div class="game-chip" style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); color: var(--text-primary); padding: 5px 12px; border-radius: 20px; font-size: 13px; font-weight: 500; display: flex; align-items: center; gap: 8px; cursor: pointer; transition: all 0.2s;" onclick="toggleIgnoreGame('${encodeGameParam(name)}')">
+        const imgTag = chipImage(name, camp);
+
+        return `<div class="game-chip" style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); color: var(--text-primary); padding: 5px 12px; border-radius: 20px; font-size: 13px; font-weight: 500; display: flex; align-items: center; gap: 8px; cursor: pointer; transition: all 0.2s;" data-action="toggleIgnoreGame" data-arg="${escapeHtml(name)}">
             ${imgTag}
             <span>${escapeHtml(name)}</span>
             <span style="display: flex; align-items: center; justify-content: center; color: var(--danger); margin-left: 2px;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></span>
@@ -214,6 +229,41 @@ window.toggleIgnoreGame = toggleIgnoreGame;
 window.clearIgnoredGames = clearIgnoredGames;
 
 let campaignSortMode = 'viewers';
+// Leave out campaigns whose game account is not linked (their rewards could not be claimed)
+let skipUnlinkedCampaigns = localStorage.getItem('skipUnlinkedCampaigns') === 'true';
+function readStoredList(key) {
+    try {
+        const v = JSON.parse(localStorage.getItem(key) || '[]');
+        return Array.isArray(v) ? v : [];
+    } catch {
+        return [];
+    }
+}
+// Campaigns already warned about an unlinked account: one warning per campaign, not one per start
+const UNLINKED_WARNED_KEY = 'unlinkedWarned';
+const unlinkedWarned = new Set(readStoredList(UNLINKED_WARNED_KEY));
+function rememberUnlinkedWarned(id) {
+    unlinkedWarned.add(id);
+    localStorage.setItem(UNLINKED_WARNED_KEY, JSON.stringify([...unlinkedWarned].slice(-200)));
+}
+let notificationsEnabled = localStorage.getItem('notificationsEnabled') !== 'false';
+function desktopNotify(title, body) {
+    if (notificationsEnabled) window.electronAPI.notify(title, body);
+}
+// Claims come in bursts (a whole campaign at once): one notification per burst
+let claimNotifyNames = [];
+let claimNotifyTimer = null;
+function notifyClaimed(name) {
+    claimNotifyNames.push(name);
+    if (claimNotifyTimer) return;
+    claimNotifyTimer = setTimeout(() => {
+        const names = claimNotifyNames;
+        claimNotifyNames = [];
+        claimNotifyTimer = null;
+        if (names.length === 1) desktopNotify('Reward claimed', names[0]);
+        else desktopNotify(`${names.length} rewards claimed`, names.join(', '));
+    }, 5000);
+}
 const btnSortViewers = getEl('btnSortViewers');
 const btnSortEnd = getEl('btnSortEnd');
 
@@ -544,6 +594,8 @@ if (btnHidePaid) {
 }
 
 let activeLogFilter = 'all';
+let selftestActive = false;
+const MAX_LOG_ENTRIES = 1000;
 
 function addLog(msg, type = 'info') {
     console.log(`[RendererLog] ${type.toUpperCase()}: ${msg}`);
@@ -558,20 +610,27 @@ function addLog(msg, type = 'info') {
     if (type === 'error') { color = '#ef4444'; prefix = '[ERROR]'; }
     if (type === 'success') { color = '#34d399'; prefix = '[SUCCESS]'; }
 
+    if (selftestActive) window.electronAPI.selftestLog({ type, msg: String(msg) });
+    window.electronAPI.logAppend({ type, msg: String(msg) });
     if (!consoleEl) return;
     const entry = document.createElement('div');
     entry.className = `log-entry log-entry-${type}`;
     entry.setAttribute('data-type', type);
     entry.style.color = color;
     entry.style.marginBottom = '4px';
-    entry.innerHTML = `<span style="color: #64748b; font-size: 11px;">${time}</span> <span style="font-weight: 700;">${prefix}</span> ${msg}`;
+    entry.innerHTML = `<span style="color: #64748b; font-size: 11px;">${time}</span> <span style="font-weight: 700;">${prefix}</span> ${escapeHtml(msg)}`;
 
     if (activeLogFilter !== 'all' && activeLogFilter !== type) {
         entry.style.display = 'none';
     }
 
     consoleEl.appendChild(entry);
-    consoleEl.scrollTop = consoleEl.scrollHeight;
+    // Keep the log bounded: the app can sit in the tray for days
+    while (consoleEl.childElementCount > MAX_LOG_ENTRIES) {
+        consoleEl.removeChild(consoleEl.firstElementChild);
+    }
+    // Scrolling forces a layout: skip it while the console page is hidden
+    if (consoleEl.offsetParent !== null) consoleEl.scrollTop = consoleEl.scrollHeight;
 }
 
 addLog('Application renderer starting...', 'system');
@@ -642,8 +701,17 @@ function switchView(viewName) {
             renderCampaignsListItems();
         }
         if (viewName === 'inventory' && viewInventory) { viewInventory.style.display = 'block'; btnNavInventory.classList.add('active'); renderInventory(); }
-        if (viewName === 'settings' && viewSettings) { viewSettings.style.display = 'block'; btnNavSettings.classList.add('active'); }
-        if (viewName === 'logs' && viewLogs) { viewLogs.style.display = 'block'; btnNavLogs.classList.add('active'); }
+        if (viewName === 'settings' && viewSettings) {
+            viewSettings.style.display = 'block';
+            btnNavSettings.classList.add('active');
+            renderPriorityGrid(getEl('autoFarmSearch')?.value || '');
+        }
+        if (viewName === 'logs' && viewLogs) {
+            viewLogs.style.display = 'block';
+            btnNavLogs.classList.add('active');
+            const consoleEl = getEl('logConsole');
+            if (consoleEl) consoleEl.scrollTop = consoleEl.scrollHeight;
+        }
     } catch (e) {
         console.error("View switch error:", e);
     }
@@ -655,8 +723,11 @@ if (btnNavInventory) btnNavInventory.onclick = () => switchView('inventory');
 if (btnNavSettings) btnNavSettings.onclick = () => switchView('settings');
 if (btnNavLogs) btnNavLogs.onclick = () => switchView('logs');
 
-let accountTokens = JSON.parse(localStorage.getItem('accountTokens') || 'null');
+// Tokens live in the main process (encrypted with safeStorage); loaded in initAccount()
+let accountTokens = null;
 let allCampaigns = [];
+// dropId -> highest minutes reported live (PubSub, drop session)
+const liveDropMinutes = new Map();
 let filteredCampaigns = [];
 let autoClaimEnabled = localStorage.getItem('autoClaimEnabled') !== 'false';
 let discordRPCEnabled = localStorage.getItem('discordRPCEnabled') === 'true';
@@ -666,14 +737,11 @@ let currentFarmingChannelId = null;
 let currentFarmCampaignId = null;
 let activeFarmingCampaignId = null;
 let browsedCampaignId = null;
-let previewCampaignId = null;
 let activeFarmingChannelLogin = null;
 let masterAutoFarmEnabled = false;
 let tokenProcessingStarted = false;
 let manualOverrideId = null;
 let currentUserId = null;
-let wsDropProgress = {};
-let uiTimerInterval = null;
 let integritySafetyTimer = null;
 
 function fixTwitchUrl(url, w, h) {
@@ -690,8 +758,53 @@ function getGameImageUrl(game, w, h) {
     return '';
 }
 
+// Game ids by lower-case name, for chips of games with no active campaign (no box art in the campaign list).
+// Kept across restarts; null = Twitch knows no game by that name.
+const GAME_ID_CACHE_KEY = 'gameIdCache';
+const gameIdCache = (() => {
+    try { return JSON.parse(localStorage.getItem(GAME_ID_CACHE_KEY) || '{}') || {}; } catch { return {}; }
+})();
+const gameIdRequested = new Set(); // asked this session (a failed lookup is retried after a restart)
+const gameIdPending = new Set();
+let gameIdTimer = null;
+function lookupGameIds(names) {
+    for (const n of names) {
+        const key = n.toLowerCase();
+        if (key in gameIdCache || gameIdRequested.has(key)) continue;
+        gameIdRequested.add(key);
+        gameIdPending.add(n);
+    }
+    if (!gameIdPending.size || gameIdTimer) return;
+    gameIdTimer = setTimeout(async () => {
+        gameIdTimer = null;
+        const want = [...gameIdPending];
+        gameIdPending.clear();
+        const res = await window.electronAPI.getGameIds(want, accountTokens).catch(() => null);
+        if (!res || res.error) return;
+        for (const [name, id] of Object.entries(res)) gameIdCache[name.toLowerCase()] = id;
+        localStorage.setItem(GAME_ID_CACHE_KEY, JSON.stringify(gameIdCache));
+        renderPriorityChips();
+        renderBannedGames();
+    }, 300);
+}
+
+// Mini box art for a chip: from the active campaign, else from the game-id cache (looked up on demand)
+const CHIP_PLACEHOLDER = '<div style="display:flex; align-items:center; opacity:0.7;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/></svg></div>';
+function chipImage(name, camp) {
+    let url = getGameImageUrl(camp?.game, 36, 48);
+    if (!url) {
+        const id = gameIdCache[name.toLowerCase()];
+        if (id) url = `https://static-cdn.jtvnw.net/ttv-boxart/${id}-36x48.jpg`;
+        else if (id === undefined) lookupGameIds([name]);
+    }
+    return url ? `<img src="${safeImgUrl(url)}" alt="" style="width:18px; height:24px; border-radius:3px; object-fit:cover;" data-fallback="https://static-cdn.jtvnw.net/ttv-boxart/488190-36x48.jpg">` : CHIP_PLACEHOLDER;
+}
+
 let farmAllMode = localStorage.getItem('farmAllMode') === 'true';
-let stallThresholdSec = parseInt(localStorage.getItem('stallThresholdSec')) || 180;
+// Inventory data is cached for 20 s and Twitch adds minutes once per minute,
+// so anything below ~2 minutes produces false "stall" verdicts.
+const MIN_STALL_THRESHOLD_SEC = 120;
+let stallThresholdSec = Math.max(MIN_STALL_THRESHOLD_SEC, parseInt(localStorage.getItem('stallThresholdSec')) || 180);
 let showStallTimer = localStorage.getItem('showStallTimer') !== 'false';
 
 // Startup & Automation Preferences State
@@ -833,11 +946,33 @@ function triggerAutoStartFarm() {
     runMasterFarmLoop();
 }
 
-if (accountTokens && accountTokens.auth) {
-    showLoadingPlaceholder();
-    setTimeout(() => {
-        processTokens(accountTokens, true);
-    }, 500);
+function persistTokens() {
+    if (accountTokens && accountTokens.auth) {
+        window.electronAPI.saveTokens(accountTokens).catch(e => console.error('Failed to save tokens:', e));
+    }
+}
+
+async function initAccount() {
+    try {
+        // One-time migration: older versions kept the OAuth token in plain localStorage
+        const legacy = localStorage.getItem('accountTokens');
+        if (legacy) {
+            localStorage.removeItem('accountTokens');
+            try {
+                const parsed = JSON.parse(legacy);
+                if (parsed && parsed.auth) await window.electronAPI.saveTokens(parsed);
+            } catch (e) { /* ignore broken legacy value */ }
+        }
+
+        const stored = await window.electronAPI.loadTokens();
+        if (stored && stored.auth) {
+            accountTokens = stored;
+            showLoadingPlaceholder();
+            processTokens(accountTokens, true);
+        }
+    } catch (e) {
+        console.error('Failed to load stored tokens:', e);
+    }
 }
 
 const toggleClaim = document.getElementById('toggleClaim');
@@ -867,6 +1002,10 @@ if (toggleDiscordRPC) {
         updateRPCStatus();
     });
 }
+// Restore Discord RPC after a restart if it was enabled in settings
+if (discordRPCEnabled) {
+    window.electronAPI.rpcToggle(true);
+}
 
 // Persistent Top Header Live Farm Widget Updates
 function updateHeaderFarmWidget() {
@@ -886,7 +1025,7 @@ function updateHeaderFarmWidget() {
             dot.style.boxShadow = '0 0 8px var(--success)';
         }
         if (text) text.innerText = gameName;
-        if (subtext) subtext.innerHTML = `· <span class="streamer-link" title="Open twitch.tv/${activeFarmingChannelLogin} in browser" onclick="event.stopPropagation(); window.electronAPI.openExternal('https://www.twitch.tv/${activeFarmingChannelLogin}')">@${activeFarmingChannelLogin}</span>`;
+        if (subtext) subtext.innerHTML = `· ${channelLinkHtml(activeFarmingChannelLogin)}`;
         if (btnSkip) {
             btnSkip.style.display = 'inline-flex';
             btnSkip.title = 'Skip Streamer';
@@ -899,7 +1038,7 @@ function updateHeaderFarmWidget() {
             currentFarmTitle.style.color = 'var(--text-primary)';
         }
         if (statsWorkerStatus) {
-            statsWorkerStatus.innerHTML = `<span style="color: var(--success); font-size: 14px; font-weight:700;">Live <span class="streamer-link" title="Open twitch.tv/${activeFarmingChannelLogin} in browser" onclick="event.stopPropagation(); window.electronAPI.openExternal('https://www.twitch.tv/${activeFarmingChannelLogin}')">@${activeFarmingChannelLogin}</span></span>`;
+            statsWorkerStatus.innerHTML = `<span style="color: var(--success); font-size: 14px; font-weight:700;">Live ${channelLinkHtml(activeFarmingChannelLogin)}</span>`;
         }
     } else {
         if (dot) {
@@ -982,13 +1121,36 @@ if (toggleStallTimer) {
     });
 }
 
+const toggleNotifications = document.getElementById('toggleNotifications');
+if (toggleNotifications) {
+    toggleNotifications.checked = notificationsEnabled;
+    toggleNotifications.addEventListener('change', () => {
+        notificationsEnabled = toggleNotifications.checked;
+        localStorage.setItem('notificationsEnabled', notificationsEnabled);
+    });
+}
+
+const toggleSkipUnlinked = document.getElementById('toggleSkipUnlinked');
+if (toggleSkipUnlinked) {
+    toggleSkipUnlinked.checked = skipUnlinkedCampaigns;
+    toggleSkipUnlinked.addEventListener('change', () => {
+        skipUnlinkedCampaigns = toggleSkipUnlinked.checked;
+        localStorage.setItem('skipUnlinkedCampaigns', skipUnlinkedCampaigns);
+        showToast(`Unlinked campaigns ${skipUnlinkedCampaigns ? 'skipped' : 'farmed last'}`, 'info');
+    });
+}
+
 const stallThresholdInput = document.getElementById('stallThresholdInput');
 const btnSaveStallThreshold = document.getElementById('btnSaveStallThreshold');
 if (stallThresholdInput && btnSaveStallThreshold) {
     stallThresholdInput.value = stallThresholdSec;
     btnSaveStallThreshold.onclick = () => {
         let val = parseInt(stallThresholdInput.value);
-        if (isNaN(val) || val < 30) val = 180;
+        if (isNaN(val)) val = 180;
+        if (val < MIN_STALL_THRESHOLD_SEC) {
+            val = MIN_STALL_THRESHOLD_SEC;
+            showToast(`Minimum stall threshold is ${MIN_STALL_THRESHOLD_SEC}s`, 'warn');
+        }
         stallThresholdSec = val;
         stallThresholdInput.value = val;
         localStorage.setItem('stallThresholdSec', val);
@@ -1023,49 +1185,69 @@ if (btnClearLogs) {
     };
 }
 
-function semverCompare(a, b) {
-    const pa = a.split('.').map(Number);
-    const pb = b.split('.').map(Number);
-    for (let i = 0; i < 3; i++) {
-        const na = pa[i] || 0;
-        const nb = pb[i] || 0;
-        if (na > nb) return 1;
-        if (nb > na) return -1;
-    }
-    return 0;
-}
 
 async function checkUpdates() {
     const btn = document.getElementById('btnCheckUpdate');
     const notice = document.getElementById('updateNotice');
     if (!btn || !notice) return;
 
+    const originalBtnHtml = btn.innerHTML;
     btn.innerText = 'Checking...';
     btn.disabled = true;
     notice.innerText = '';
+    notice.onclick = null;
 
     try {
-        const repoUrl = "https://raw.githubusercontent.com/lokalizator-repo/TwitchDropsFarmer/main/package.json";
-        const res = await fetch(repoUrl);
-        if (!res.ok) throw new Error('Network error');
+        // Published releases only: package.json on main can be ahead of the last release
+        const info = await window.electronAPI.updateCheck();
+        if (info.error && !info.version) throw new Error(info.error);
 
-        const remote = await res.json();
-        const currentVersion = await window.electronAPI.getAppVersion();
-
-        if (semverCompare(remote.version, currentVersion) > 0) {
-            notice.innerHTML = `<span style="color: var(--warning); cursor: pointer; text-decoration: underline;">New version ${remote.version} available!</span>`;
-            notice.onclick = () => window.electronAPI.openExternal("https://github.com/lokalizator-repo/TwitchDropsFarmer/releases");
-            showToast(`New version ${remote.version} available!`, 'warn');
+        if (info.newer) {
+            showToast(`New version ${info.version} available!`, 'warn');
+            if (info.canInstall) {
+                notice.innerHTML = `<span style="color: var(--warning); cursor: pointer; text-decoration: underline;">Install v${escapeHtml(info.version)}</span>`;
+                notice.onclick = () => installUpdate(notice);
+            } else {
+                // Dev run or a release without a checksum: just point to the release page
+                notice.innerHTML = `<span style="color: var(--warning); cursor: pointer; text-decoration: underline;">New version ${escapeHtml(info.version)} available!</span>`;
+                notice.onclick = () => window.electronAPI.openExternal("https://github.com/lokalizator-repo/TwitchDropsFarmer/releases/latest");
+                if (info.error) addLog(`[Update] Cannot install automatically: ${info.error}`, 'warn');
+            }
         } else {
-            notice.innerHTML = `<span style="color: var(--success);">You have the latest version (v${currentVersion}).</span>`;
+            notice.innerHTML = `<span style="color: var(--success);">You have the latest version (v${escapeHtml(info.current)}).</span>`;
             showToast('You are on the latest version', 'success');
         }
     } catch (e) {
         console.error("Update check failed:", e);
         notice.innerHTML = `<span style="color: var(--danger);">Error checking updates.</span>`;
     } finally {
-        btn.innerText = 'Check for Updates';
+        btn.innerHTML = originalBtnHtml;
         btn.disabled = false;
+    }
+}
+
+let updateInstalling = false;
+async function installUpdate(notice) {
+    if (updateInstalling) return;
+    updateInstalling = true;
+    notice.onclick = null;
+    notice.innerHTML = '<span style="color: var(--text-secondary);">Downloading... 0%</span>';
+    const off = (data) => { if (updateInstalling) notice.innerHTML = `<span style="color: var(--text-secondary);">Downloading... ${data.pct}%</span>`; };
+    window.electronAPI.onUpdateProgress(off);
+    const res = await window.electronAPI.updateDownload();
+    if (res.error) {
+        updateInstalling = false;
+        notice.innerHTML = `<span style="color: var(--danger);">Update failed: ${escapeHtml(res.error)}</span>`;
+        addLog(`[Update] ${res.error}`, 'error');
+        return;
+    }
+    addLog(`[Update] v${res.version} downloaded, checksum verified. Restarting...`, 'success');
+    notice.innerHTML = '<span style="color: var(--success);">Verified. Restarting...</span>';
+    const inst = await window.electronAPI.updateInstall();
+    if (inst && inst.error) {
+        updateInstalling = false;
+        notice.innerHTML = `<span style="color: var(--danger);">Install failed: ${escapeHtml(inst.error)}</span>`;
+        addLog(`[Update] Install failed: ${inst.error}`, 'error');
     }
 }
 
@@ -1094,25 +1276,67 @@ function updatePriorityStatsCount() {
 function renderPriorityChips() {
     updatePriorityStatsCount();
     if (!selectedGamesChips) return;
+    setupPriorityChipDrag();
     if (selectedPriorityGames.length === 0) {
         selectedGamesChips.innerHTML = '<span style="color: var(--text-secondary); font-size: 13px; font-style: italic; align-self: center;">No games selected yet. Pick from the grid or add manually.</span>';
         return;
     }
+    const last = selectedPriorityGames.length - 1;
     selectedGamesChips.innerHTML = selectedPriorityGames.map((game, index) => {
         const camp = allCampaigns.find(c => c.game?.displayName?.toLowerCase() === game.toLowerCase());
-        const miniImg = getGameImageUrl(camp?.game, 36, 48);
-        const imgTag = miniImg ? `<img src="${miniImg}" style="width:18px; height:24px; border-radius:3px; object-fit:cover;" onerror="this.onerror=null; this.src='https://static-cdn.jtvnw.net/ttv-boxart/488190-36x48.jpg'">` : '<div style="display:flex; align-items:center; opacity:0.7;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/></svg></div>';
+        const imgTag = chipImage(game, camp);
+        // Before the first campaign fetch every game would look idle: only mark once the list is in
+        const idle = !camp && allCampaigns.length > 0;
         return `
-        <div style="background: rgba(145,70,255,0.14); border: 1px solid var(--accent-color); color: white; padding: 5px 12px; border-radius: 20px; font-size: 13px; font-weight: 500; display: flex; align-items: center; gap: 8px;">
-            <div style="display:flex; flex-direction: row; gap: 4px; line-height: 1;">
-                <span onclick="movePriorityGame(${index}, -1)" style="cursor:pointer; opacity: 0.6; display:flex; align-items:center; padding: 2px;" title="Move Up"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg></span>
-                <span onclick="movePriorityGame(${index}, 1)" style="cursor:pointer; opacity: 0.6; display:flex; align-items:center; padding: 2px;" title="Move Down"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg></span>
-            </div>
+        <div class="priority-chip${idle ? ' no-drops' : ''}" draggable="true" data-index="${index}" title="${idle ? 'No active drops right now. Drag to reorder' : 'Drag to reorder'}">
+            <span class="priority-rank">${index + 1}</span>
+            <button class="priority-move" data-action="movePriorityUp" data-arg="${index}" title="Farm earlier" aria-label="Move ${escapeHtml(game)} earlier" ${index === 0 ? 'disabled' : ''}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 18l-6-6 6-6"/></svg></button>
+            <button class="priority-move" data-action="movePriorityDown" data-arg="${index}" title="Farm later" aria-label="Move ${escapeHtml(game)} later" ${index === last ? 'disabled' : ''}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 18l6-6-6-6"/></svg></button>
             ${imgTag}
             <span>${escapeHtml(game)}</span>
-            <span style="cursor: pointer; display:flex; align-items:center; color: var(--danger); margin-left: 2px;" onclick="removePriorityGame('${encodeGameParam(game)}')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></span>
+            <button class="priority-remove" data-action="removePriorityGame" data-arg="${escapeHtml(game)}" title="Remove from priority" aria-label="Remove ${escapeHtml(game)}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
         </div>`;
     }).join('');
+}
+
+// Drag a chip onto another to put it at that place
+function setupPriorityChipDrag() {
+    if (!selectedGamesChips || selectedGamesChips.dataset.dragReady) return;
+    selectedGamesChips.dataset.dragReady = '1';
+    let from = -1;
+    const chipOf = (e) => e.target.closest && e.target.closest('.priority-chip');
+    selectedGamesChips.addEventListener('dragstart', (e) => {
+        const chip = chipOf(e);
+        if (!chip) return;
+        from = parseInt(chip.dataset.index, 10);
+        chip.classList.add('dragging');
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', String(from));
+    });
+    selectedGamesChips.addEventListener('dragover', (e) => {
+        const chip = chipOf(e);
+        if (from < 0 || !chip) return;
+        e.preventDefault();
+        selectedGamesChips.querySelectorAll('.drop-target').forEach(el => el !== chip && el.classList.remove('drop-target'));
+        chip.classList.add('drop-target');
+    });
+    selectedGamesChips.addEventListener('drop', (e) => {
+        const chip = chipOf(e);
+        if (from < 0 || !chip) return;
+        e.preventDefault();
+        const to = parseInt(chip.dataset.index, 10);
+        if (to !== from) {
+            const [moved] = selectedPriorityGames.splice(from, 1);
+            selectedPriorityGames.splice(to, 0, moved);
+            savePriorityGames();
+        }
+        from = -1;
+        renderPriorityChips();
+    });
+    selectedGamesChips.addEventListener('dragend', () => {
+        from = -1;
+        selectedGamesChips.querySelectorAll('.dragging, .drop-target').forEach(el => el.classList.remove('dragging', 'drop-target'));
+    });
 }
 
 window.movePriorityGame = (index, direction) => {
@@ -1125,8 +1349,8 @@ window.movePriorityGame = (index, direction) => {
     renderPriorityChips();
 };
 
-window.removePriorityGame = (encodedGame) => {
-    const game = decodeGameParam(encodedGame);
+window.removePriorityGame = (game) => {
+    if (!game) return;
     selectedPriorityGames = selectedPriorityGames.filter(g => g.toLowerCase() !== game.toLowerCase());
     savePriorityGames();
     renderPriorityChips();
@@ -1136,6 +1360,8 @@ window.removePriorityGame = (encodedGame) => {
 
 function renderPriorityGrid(searchTerm = '') {
     if (!priorityGameGrid) return;
+    // Lives on the settings page: rendered when that page is opened
+    if (viewSettings && viewSettings.style.display === 'none') return;
 
     const uniqueGames = [];
     const seen = new Set();
@@ -1165,7 +1391,7 @@ function renderPriorityGrid(searchTerm = '') {
         const imgUrl = getGameImageUrl(game, 144, 192);
 
         return `
-        <div onclick="togglePriorityGame('${encodeGameParam(game.displayName)}')" style="
+        <div data-action="togglePriorityGame" data-arg="${escapeHtml(game.displayName)}" style="
             position: relative;
             display: flex;
             flex-direction: column;
@@ -1177,7 +1403,7 @@ function renderPriorityGrid(searchTerm = '') {
             overflow: hidden;
             transition: all 0.2s ease;
         ">
-            <img src="${imgUrl}" style="width:100%; aspect-ratio: 144 / 192; object-fit: cover; display:block; flex-shrink: 0;" onerror="this.onerror=null; this.src='https://static-cdn.jtvnw.net/ttv-boxart/488190-144x192.jpg'" />
+            <img src="${safeImgUrl(imgUrl)}" style="width:100%; aspect-ratio: 144 / 192; object-fit: cover; display:block; flex-shrink: 0;" data-fallback="https://static-cdn.jtvnw.net/ttv-boxart/488190-144x192.jpg" />
            <div style="padding: 6px 8px; flex-shrink: 0; background: ${isSelected ? 'rgba(145, 70, 255, 0.1)' : 'var(--bg-tertiary)'};">
                <p style="font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0;">${escapeHtml(game.displayName)}</p>
            </div>
@@ -1187,8 +1413,8 @@ function renderPriorityGrid(searchTerm = '') {
     }).join('');
 }
 
-window.togglePriorityGame = (encodedGame) => {
-    const game = decodeGameParam(encodedGame);
+window.togglePriorityGame = (game) => {
+    if (!game) return;
     const lower = game.toLowerCase();
     if (selectedPriorityGames.some(g => g.toLowerCase() === lower)) {
         selectedPriorityGames = selectedPriorityGames.filter(g => g.toLowerCase() !== lower);
@@ -1221,27 +1447,108 @@ if (selectedGamesChips) {
     renderPriorityChips();
 }
 
-if (loginBtn) {
-    loginBtn.addEventListener('click', () => {
-        startDeviceAuthFlow();
-    });
-}
 
 let farmingInterval = null;
-let progressionTracker = {};
+// Is the watched stream earning minutes? Fed by inventory, PubSub and DropCurrentSession.
+const progressMonitor = createProgressMonitor({ gapMs: stallThresholdSec * 1000 });
+let lastFarmVerdict = { state: 'idle' };
+let progressNotes = {};
+let stallBadgeTimer = null;
+
+function ensureProgressWatch(campaign) {
+    const w = progressMonitor.watching;
+    if (w && w.campaignId === campaign.id && w.login === activeFarmingChannelLogin) return;
+    progressMonitor.startWatching({
+        channelId: currentFarmingChannelId,
+        login: activeFarmingChannelLogin,
+        campaignId: campaign.id,
+        dropIds: (campaign.timeBasedDrops || []).map(d => d.id)
+    });
+    progressNotes = {};
+    // Baseline: the minutes the drops have now are not a credit
+    for (const d of (campaign.timeBasedDrops || [])) {
+        progressMonitor.recordCredit({ dropId: d.id, minutes: d.self?.currentMinutesWatched || 0 });
+    }
+}
+
+/**
+ * Asks Twitch whether the watched channel is still live with the campaign's game.
+ * If not, switches to another streamer (no stall strike) and returns true.
+ */
+async function switchIfStreamEnded(campaign, afterStall) {
+    const sLogin = activeFarmingChannelLogin;
+    if (!sLogin) return false;
+    const info = await window.electronAPI.getStreamInfo(sLogin, accountTokens).catch(() => null);
+    if (!info || info.error) return false; // unknown: let the stall check decide
+    const sameGame = !!info.game && ((campaign.game?.id && info.game.id === String(campaign.game.id)) ||
+        info.game.name?.toLowerCase() === campaign.game?.displayName?.toLowerCase());
+    if (info.live && sameGame) return false;
+    if (activeFarmingChannelLogin !== sLogin) return false; // changed while we asked
+    addLog(`[Farm] @${sLogin} ${info.live ? `switched to ${info.game?.name || 'another game'}` : 'went offline'}${afterStall ? '' : ' (detected via API)'}. Switching streamer...`, 'system');
+    streamerBlacklist[sLogin.toLowerCase()] = Date.now() + 10 * 60 * 1000;
+    progressMonitor.stop();
+    currentFarmingChannelId = null;
+    startFarmAction(campaign, true);
+    return true;
+}
+
+function renderStallBadge() {
+    const statusArea = document.getElementById('stallStatus');
+    if (!statusArea) return;
+    const v = activeFarmingChannelLogin ? progressMonitor.evaluate() : { state: 'idle' };
+    let html = '';
+    if (showStallTimer) {
+        if (v.state === 'starting' && v.secondsLeft < 240) {
+            html = `<span class="stall-timer-badge warning">${ICONS.clock(11)} Waiting for first minute: ${v.secondsLeft}s</span>`;
+        } else if (v.state === 'ok' && v.sinceCreditSec > 75) {
+            html = `<span class="stall-timer-badge warning">${ICONS.clock(11)} Stall check: ${v.secondsLeft}s</span>`;
+        } else if (v.state === 'elsewhere') {
+            html = `<span class="stall-timer-badge danger">${ICONS.warn(11)} Credited to @${escapeHtml(v.channelLogin || '?')}</span>`;
+        } else if (v.state === 'stalled') {
+            html = `<span class="stall-timer-badge danger">${ICONS.warn(11)} Stall verified!</span>`;
+        }
+    }
+    if (statusArea.innerHTML !== html) statusArea.innerHTML = html;
+    if (v.state === 'idle' && stallBadgeTimer) {
+        clearInterval(stallBadgeTimer);
+        stallBadgeTimer = null;
+    }
+}
+
+function ensureStallBadgeTimer() {
+    if (!stallBadgeTimer) stallBadgeTimer = setInterval(renderStallBadge, 1000);
+}
 let stallBlacklist = {};
 let streamerBlacklist = {};
 let sessionSkippedStreamers = new Set();
 let campaignFailedStreamerCounts = {};
-let preCheckTimer = null;
-let campaignBlacklist = {};
-let campaignIdBeingStarted = null;
+// Incremented on every start / halt. A startFarmAction that awaited Twitch and finds the
+// counter changed knows it was cancelled (Stop, Skip, another start) and must not open a window.
+let farmStartSeq = 0;
+let lastStartedCampaignId = null;
+let farmStartInFlight = false;
+let lastFarmStartAt = 0;
 let pendingClaims = new Set();
+// Drop instances Twitch confirmed as claimed. Some campaigns (unlinked game account) keep reporting them as
+// unclaimed after a successful claim, so the ids are kept across restarts: otherwise every start claims
+// (and notifies about) the same rewards again.
+const CLAIMED_IDS_KEY = 'confirmedClaimIds';
+const confirmedClaimIds = new Set(readStoredList(CLAIMED_IDS_KEY));
+function rememberClaimed(id) {
+    confirmedClaimIds.add(id);
+    localStorage.setItem(CLAIMED_IDS_KEY, JSON.stringify([...confirmedClaimIds].slice(-500)));
+}
 let isFetchingCampaigns = false;
 
 // Sidebar Dock Master Farm UI Synchronizer
+let lastReportedFarmState = '';
 function updateMasterAutoFarmUI() {
     updateRPCStatus();
+    const farmState = { running: masterAutoFarmEnabled, farmAllMode };
+    if (JSON.stringify(farmState) !== lastReportedFarmState) {
+        lastReportedFarmState = JSON.stringify(farmState);
+        window.electronAPI.reportFarmState(farmState);
+    }
     const status = document.getElementById('masterToggleStatus');
     const btnPriority = document.getElementById('btnTogglePriority');
     const btnGlobal = document.getElementById('btnToggleGlobal');
@@ -1340,148 +1647,6 @@ if (btnStopMaster) {
     };
 }
 
-function isCampaignFinished(c, inventory) {
-    if (!c || !c.timeBasedDrops || c.timeBasedDrops.length === 0) return true;
-
-    const ipCamp = inventory?.dropCampaignsInProgress?.find(ip => ip.id === c.id);
-    if (ipCamp) {
-        const allClaimedOrWatched = ipCamp.timeBasedDrops.every(d =>
-            d.self?.isClaimed === true ||
-            (d.self?.currentMinutesWatched || 0) >= d.requiredMinutesWatched
-        );
-        if (allClaimedOrWatched) return true;
-    }
-
-    const eventDrops = inventory?.gameEventDrops || [];
-    let unfinishedFound = false;
-
-    for (const drop of c.timeBasedDrops) {
-        if (drop.self?.isClaimed) continue;
-
-        const benefitId = drop.benefitEdges?.[0]?.benefit?.id;
-        const matchingReward = eventDrops.find(ed => ed.id === benefitId);
-
-        if (matchingReward) {
-            const awardedAt = new Date(matchingReward.lastAwardedAt);
-            const dropStart = new Date(drop.startAt || c.startAt);
-            const dropEnd = new Date(drop.endAt || c.endAt);
-
-            if (awardedAt >= dropStart && awardedAt <= dropEnd) {
-                continue;
-            }
-        }
-
-        unfinishedFound = true;
-        break;
-    }
-
-    return !unfinishedFound;
-}
-
-function isCampaignBadgeOrQuest(c) {
-    if (!c) return false;
-    const NORMAL_DROP_TYPES = [null, undefined, 'GAME_DROP', 'DIRECT_ENTITLEMENT'];
-
-    for (const d of (c.timeBasedDrops || [])) {
-        for (const edge of (d.benefitEdges || [])) {
-            const dt = edge.benefit?.distributionType;
-            if (!NORMAL_DROP_TYPES.includes(dt)) {
-                c._badgeReason = dt;
-                c._badgePaid = (d.requiredSubs || 0) > 0;
-                return true;
-            }
-        }
-    }
-
-    const hasSubRequirement = (c.timeBasedDrops || []).some(d => (d.requiredSubs || 0) > 0);
-    if (hasSubRequirement) {
-        c._badgeReason = 'Requires sub';
-        c._badgePaid = true;
-        return true;
-    }
-
-    const allDrops = c.timeBasedDrops || [];
-    const totalMinutes = allDrops.reduce((sum, d) => sum + (d.requiredMinutesWatched || 0), 0);
-    if (allDrops.length > 0 && totalMinutes === 0) {
-        c._badgeReason = '0 min watch';
-        c._badgePaid = false;
-        return true;
-    }
-
-    return false;
-}
-
-function validateCampaign(c, inventory = null) {
-    if (!c) return { isValid: false, reason: 'No campaign data' };
-
-    c.isBadgeOrQuest = isCampaignBadgeOrQuest(c);
-
-    if (!c.timeBasedDrops || c.timeBasedDrops.length === 0) {
-        return { isValid: false, reason: 'No time-based drops' };
-    }
-
-    if (c.status !== 'ACTIVE') {
-        return { isValid: false, reason: `Status: ${c.status}` };
-    }
-
-    if (!c.game || !c.game.displayName) {
-        return { isValid: false, reason: 'No game linked' };
-    }
-
-    const gameName = (c.game.displayName || '').toLowerCase();
-    const badGames = ['just chatting', 'общение', 'irl'];
-    if (badGames.some(bad => gameName.includes(bad))) {
-        if (!c.isBadgeOrQuest) {
-            return { isValid: false, reason: 'Just Chatting (badge-only)' };
-        }
-    }
-
-    const now = new Date();
-    const start = new Date(c.startAt);
-    const end = new Date(c.endAt);
-
-    if (now < new Date(start.getTime() - 5 * 60000)) return { isValid: false, reason: 'Not started yet' };
-    if (now > new Date(end.getTime() + 5 * 60000)) return { isValid: false, reason: 'Already ended' };
-
-    if (c.isBadgeOrQuest) {
-        return { isValid: true, reason: 'OK' };
-    }
-
-    const minutesLeft = (end.getTime() - now.getTime()) / (1000 * 60);
-
-    if (inventory) {
-        const ipCamp = inventory.dropCampaignsInProgress?.find(ip => ip.id === c.id);
-
-        const canFinishSomething = c.timeBasedDrops.some(drop => {
-            if (drop.self?.isClaimed) return false;
-
-            const ipDrop = ipCamp?.timeBasedDrops?.find(d => d.id === drop.id);
-            const currentMins = ipDrop?.self?.currentMinutesWatched || drop.self?.currentMinutesWatched || 0;
-            const remainingMins = (drop.requiredMinutesWatched || 0) - currentMins;
-
-            return minutesLeft >= remainingMins;
-        });
-
-        if (!canFinishSomething) {
-            return { isValid: false, reason: 'Impossible to complete (Too little time left)' };
-        }
-    } else {
-        if (minutesLeft < 5) return { isValid: false, reason: 'Campaign ending in < 5m' };
-    }
-
-    const hasSubRequirement = c.timeBasedDrops.some(d => (d.requiredSubs || 0) > 0);
-    if (hasSubRequirement) {
-        return { isValid: false, reason: 'Requires subscription' };
-    }
-
-    const validDrops = c.timeBasedDrops.filter(d => (d.requiredMinutesWatched || 0) > 0);
-    if (validDrops.length === 0) {
-        return { isValid: false, reason: 'All drops have 0 minutes requirement' };
-    }
-
-    return { isValid: true, reason: 'OK' };
-}
-
 function isWatchableCampaign(c, inventory = null) {
     if (c && c.isBadgeOrQuest) return false;
     const res = validateCampaign(c, inventory);
@@ -1495,48 +1660,23 @@ function getNavigableCampaigns(options = {}) {
     const now = Date.now();
     const inv = options.inventory || null;
 
-    let eligible = allCampaigns.filter(c =>
+    // Priority mode only ever farms games from the priority list
+    const priorityOnly = options.priorityOnly ?? !farmAllMode;
+
+    const eligible = allCampaigns.filter(c =>
         c.status === 'ACTIVE' &&
         isWatchableCampaign(c, inv) &&
         !isCampaignFinished(c, inv) &&
+        (!priorityOnly || savedList.includes(c.game?.displayName?.toLowerCase() || '')) &&
         !ignoredGameNames.includes(c.game?.displayName?.toLowerCase() || '') &&
         !ignoredCampaignIds.includes(c.id) &&
         (options.ignoreBlacklist || !stallBlacklist[c.id] || now > stallBlacklist[c.id]) &&
-        (minViewersThreshold <= 0 || (c.game?.viewersCount || 0) >= minViewersThreshold)
+        (minViewersThreshold <= 0 || (c.game?.viewersCount || 0) >= minViewersThreshold) &&
+        (!skipUnlinkedCampaigns || !needsAccountLink(c))
     );
 
-    if (farmAllMode) {
-        eligible.sort((a, b) => {
-            const nameA = a.game?.displayName?.toLowerCase();
-            const nameB = b.game?.displayName?.toLowerCase();
-            const indexA = savedList.indexOf(nameA);
-            const indexB = savedList.indexOf(nameB);
-
-            if (indexA !== -1 && indexB !== -1) return indexA - indexB;
-            if (indexA !== -1) return -1;
-            if (indexB !== -1) return 1;
-
-            if (campaignSortMode === 'endDate') {
-                return new Date(a.endAt) - new Date(b.endAt);
-            } else {
-                return (b.game?.viewersCount || 0) - (a.game?.viewersCount || 0);
-            }
-        });
-    } else {
-        eligible.sort((a, b) => {
-            const nameA = a.game?.displayName?.toLowerCase();
-            const nameB = b.game?.displayName?.toLowerCase();
-            const indexA = savedList.indexOf(nameA);
-            const indexB = savedList.indexOf(nameB);
-
-            if (indexA !== -1 && indexB !== -1) return indexA - indexB;
-            if (indexA !== -1) return -1;
-            if (indexB !== -1) return 1;
-            return (b.game?.viewersCount || 0) - (a.game?.viewersCount || 0);
-        });
-    }
-
-    return eligible;
+    // Unlinked accounts last, then the campaign with the least time to spare
+    return sortCampaignsByPriority(eligible, savedList, 'smart');
 }
 
 async function skipStreamerAction() {
@@ -1577,11 +1717,25 @@ async function skipCampaignAction() {
 }
 window.skipCampaignAction = skipCampaignAction;
 
+/**
+ * Automatic switch (stall, banned game, no streamers): stop the current worker and let the
+ * master loop pick the best eligible campaign. The campaign we leave is blacklisted or banned
+ * by the caller, so it is not picked again. Does not touch masterAutoFarmEnabled.
+ */
+function advanceToNextCampaign() {
+    sessionSkippedStreamers.clear();
+    manualOverrideId = null;
+    haltCurrentFarmWorker();
+    // runMasterFarmLoop may be the caller: run after it has released its busy flag
+    setTimeout(() => runMasterFarmLoop(), 0);
+}
+
+/** User-initiated "next / previous campaign" (Skip button). */
 async function cycleCampaign(direction, autoStart = false) {
     sessionSkippedStreamers.clear();
     const eligible = getNavigableCampaigns();
     if (!eligible.length) {
-        showToast("No active campaigns available.", "info");
+        showToast(farmAllMode ? "No active campaigns available." : "No other campaigns from your priority list are available.", "info");
         return;
     }
 
@@ -1624,7 +1778,7 @@ async function cycleCampaign(direction, autoStart = false) {
         manualOverrideId = target.id;
         startFarmAction(target, true);
     } else {
-        openCampaignBrowserModal(target.id);
+        openPreviewDrawer(target);
     }
 }
 
@@ -1633,6 +1787,7 @@ let isFarmingLoopBusy = false;
 async function runMasterFarmLoop() {
     if (isFarmingLoopBusy) return;
     if (!masterAutoFarmEnabled && !activeFarmingCampaignId) return;
+    if (!accountTokens || !accountTokens.auth) return;
 
     if (!allCampaigns || allCampaigns.length === 0) {
         if (!isFetchingCampaigns) fetchAndUpdateCampaigns();
@@ -1643,93 +1798,100 @@ async function runMasterFarmLoop() {
 
     try {
         const inventoryRes = await window.electronAPI.getInventory(accountTokens);
+        if (inventoryRes?.error === 'AUTH_EXPIRED') {
+            handleAuthExpired();
+            return;
+        }
+        const inventoryOk = !!inventoryRes?.data?.currentUser;
         const inventory = inventoryRes?.data?.currentUser?.inventory;
         const now = Date.now();
         const savedList = (localStorage.getItem('autoFarmGames') || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 
-        const curr = allCampaigns.find(c => c.id === activeFarmingCampaignId);
-        if (curr) {
+        const curr = inventoryOk ? allCampaigns.find(c => c.id === activeFarmingCampaignId) : null;
+        let farmVerdict = { state: 'idle' };
+        // Stall detection from Twitch's own numbers (see progress-monitor.js)
+        if (curr && activeFarmingChannelLogin) {
+            ensureProgressWatch(curr);
             const ipCamp = inventory?.dropCampaignsInProgress?.find(ip => ip.id === curr.id);
-            const activeDrop = ipCamp?.timeBasedDrops?.find(d => !d.self?.isClaimed);
+            // A drop at 100% but unclaimed never moves again: only drops that can still grow count.
+            const { drop: activeDrop, waitingForClaim } = ipCamp
+                ? pickTrackedDrop(ipCamp.timeBasedDrops)
+                : { drop: null, waitingForClaim: false };
 
-            const currentMins = activeDrop?.self?.currentMinutesWatched || 0;
-            const dropName = activeDrop?.name || 'Unknown';
-            const stats = progressionTracker[curr.id] || { mins: -1, time: now, lastDropName: '' };
+            for (const d of (ipCamp?.timeBasedDrops || [])) {
+                const mins = d.self?.currentMinutesWatched || 0;
+                const gain = progressMonitor.recordCredit({ dropId: d.id, minutes: mins, now });
+                if (gain > 0) addLog(`[${curr.game?.displayName}] Progress on "${d.name}": +${gain}m (${mins}m)`, 'farm');
+            }
 
-            if (currentMins > stats.mins) {
-                if (stats.mins !== -1) {
-                    const diff = currentMins - stats.mins;
-                    addLog(`[${curr.game?.displayName}] Progress on "${dropName}": +${diff}m (${currentMins}m)`, 'farm');
-                }
-                progressionTracker[curr.id] = { mins: currentMins, time: now, lastDropName: dropName };
+            const nothingToEarn = !!ipCamp && !activeDrop;
+            if (nothingToEarn && waitingForClaim && !progressNotes.pausedLogged) {
+                addLog(`[${curr.game?.displayName}] Remaining drops wait for a claim. Stall check paused.`, 'info');
+                progressNotes.pausedLogged = true;
+            }
+
+            if (now - (progressNotes.streamCheckedAt || 0) > 120000) {
+                progressNotes.streamCheckedAt = now;
+                if (await switchIfStreamEnded(curr, false)) return;
+            }
+
+            progressMonitor.setGap(stallThresholdSec * 1000);
+            farmVerdict = progressMonitor.evaluate({ now, nothingToEarn });
+            lastFarmVerdict = farmVerdict;
+            ensureStallBadgeTimer();
+
+            if (farmVerdict.state === 'ok') {
                 campaignFailedStreamerCounts[curr.id] = 0;
-            } else {
-                const threshold = stallThresholdSec * 1000;
-                const elapsed = now - stats.time;
+            } else if (farmVerdict.state === 'elsewhere') {
+                if (progressNotes.elsewhereChannel !== farmVerdict.channelId) {
+                    progressNotes.elsewhereChannel = farmVerdict.channelId;
+                    addLog(`[Stall Check] Twitch is crediting @${farmVerdict.channelLogin || farmVerdict.channelId}, not @${activeFarmingChannelLogin}. Another app or device is watching on this account: close it, Twitch counts only one stream at a time.`, 'warn');
+                    showToast('Another device is watching on this account', 'warn');
+                    desktopNotify('Drops go to another stream', `Twitch credits @${farmVerdict.channelLogin || '?'}: another app or device is watching on this account.`);
+                }
+            } else if (farmVerdict.state === 'stalled') {
+                const campaignName = curr.name || curr.game?.displayName || 'Unknown';
+                const sLogin = activeFarmingChannelLogin || '';
 
-                if (!uiTimerInterval) {
-                    uiTimerInterval = setInterval(() => {
-                        const statusArea = document.getElementById('stallStatus');
-                        const c = allCampaigns.find(currCamp => currCamp.id === activeFarmingCampaignId);
+                // Offline or another game is the stream's state, not a stall: move on without a strike
+                if (await switchIfStreamEnded(curr, true)) return;
+                const why = farmVerdict.reason === 'other-campaign'
+                    ? `Twitch credits this channel for another campaign, not this one`
+                    : farmVerdict.reason === 'no-first-credit'
+                        ? `no minutes credited in ${farmVerdict.waitedSec}s since the stream started`
+                        : `no minutes credited for ${farmVerdict.waitedSec}s`;
 
-                        if (statusArea && c && progressionTracker[c.id]) {
-                            const s = progressionTracker[c.id];
-                            const th = stallThresholdSec * 1000;
-                            const el = Date.now() - s.time;
-                            const rem = Math.max(0, Math.floor((th - el) / 1000));
-
-                            // Only show badge as a backup/warning when progress is delayed beyond normal 1m cycle (> 75s)
-                            if (showStallTimer && el > 75000) {
-                                statusArea.innerHTML = (rem > 0)
-                                    ? `<span class="stall-timer-badge warning">${ICONS.clock(11)} Stall check: ${rem}s</span>`
-                                    : `<span class="stall-timer-badge danger">${ICONS.warn(11)} Stall verified!</span>`;
-                            } else {
-                                statusArea.innerHTML = '';
-                            }
-                        } else if (uiTimerInterval) {
-                            if (statusArea) statusArea.innerHTML = '';
-                            clearInterval(uiTimerInterval);
-                            uiTimerInterval = null;
-                        }
-                    }, 1000);
+                if (sLogin) {
+                    streamerBlacklist[sLogin.toLowerCase()] = now + 30 * 60 * 1000;
+                    addLog(`[Stall Check] @${sLogin} (${campaignName}): ${why}. Blacklisting streamer...`, 'warn');
                 }
 
-                if (elapsed > threshold) {
-                    if (uiTimerInterval) { clearInterval(uiTimerInterval); uiTimerInterval = null; }
-                    const timerArea = document.getElementById('stallStatus');
-                    if (timerArea) timerArea.innerHTML = '';
+                campaignFailedStreamerCounts[curr.id] = (campaignFailedStreamerCounts[curr.id] || 0) + 1;
+                progressMonitor.stop();
+                currentFarmingChannelId = null;
 
-                    const campaignName = curr.name || curr.game?.displayName || 'Unknown';
-                    const sLogin = activeFarmingChannelLogin || '';
+                if (campaignFailedStreamerCounts[curr.id] >= 3) {
+                    addLog(`[Stall Check] 3 streamers stalled on "${campaignName}". Blacklisting category for 30m.`, 'warn');
+                    showToast(`Stall on ${campaignName}. Switching game...`, 'warn');
+                    stallBlacklist[curr.id] = now + 30 * 60 * 1000;
+                    delete campaignFailedStreamerCounts[curr.id];
 
-                    if (sLogin) {
-                        streamerBlacklist[sLogin.toLowerCase()] = now + 30 * 60 * 1000;
-                        addLog(`[Stall Check] No progress on @${sLogin} (${campaignName}) after ${stallThresholdSec}s. Blacklisting streamer...`, 'warn');
-                    }
-
-                    campaignFailedStreamerCounts[curr.id] = (campaignFailedStreamerCounts[curr.id] || 0) + 1;
-                    progressionTracker[curr.id] = { mins: currentMins, time: now, lastDropName: dropName };
-                    currentFarmingChannelId = null;
-
-                    if (campaignFailedStreamerCounts[curr.id] >= 3) {
-                        addLog(`[Stall Check] 3 streamers stalled on "${campaignName}". Blacklisting category for 30m.`, 'warn');
-                        showToast(`Stall on ${campaignName}. Switching game...`, 'warn');
-                        stallBlacklist[curr.id] = now + 30 * 60 * 1000;
-                        delete campaignFailedStreamerCounts[curr.id];
-
-                        if (masterAutoFarmEnabled && farmAllMode) {
-                            cycleCampaign(1, true);
-                        } else {
-                            stopFarmAction(curr);
-                        }
+                    if (masterAutoFarmEnabled) {
+                        // Priority and Global: go on with the next eligible game, keep the farm running
+                        advanceToNextCampaign();
                     } else {
-                        showToast(`Stall on @${sLogin}. Trying next streamer...`, 'warn');
-                        startFarmAction(curr, true);
+                        stopFarmAction(curr);
                     }
-                    return;
+                } else {
+                    showToast(`Stall on @${sLogin}. Trying next streamer...`, 'warn');
+                    startFarmAction(curr, true);
                 }
+                return;
             }
         }
+
+        // Inventory request failed (network, Twitch hiccup): keep the current farm as it is
+        if (!inventoryOk && activeFarmingCampaignId) return;
 
         const activeCamp = allCampaigns.find(c => c.id === activeFarmingCampaignId);
         if (activeCamp) {
@@ -1746,11 +1908,7 @@ async function runMasterFarmLoop() {
                 activeFarmingCampaignId = null;
                 manualOverrideId = null;
             } else if (!manualOverrideId) {
-                const stats = progressionTracker[activeCamp.id];
-                const threshold = stallThresholdSec * 1000;
-                const elapsed = now - (stats?.time || 0);
-
-                if (elapsed < threshold) {
+                if (farmVerdict.state !== 'stalled') {
                     const activeGameName = activeCamp.game?.displayName?.toLowerCase();
                     const activeRank = savedList.indexOf(activeGameName);
                     let hasBetterCandidate = false;
@@ -1797,9 +1955,10 @@ async function runMasterFarmLoop() {
                     !ignoredGameNames.includes(c.game?.displayName?.toLowerCase() || '') &&
                     !ignoredCampaignIds.includes(c.id) &&
                     (!stallBlacklist[c.id] || now > stallBlacklist[c.id]) &&
-                    (minViewersThreshold <= 0 || (c.game?.viewersCount || 0) >= minViewersThreshold)
+                    (minViewersThreshold <= 0 || (c.game?.viewersCount || 0) >= minViewersThreshold) &&
+                    (!skipUnlinkedCampaigns || !needsAccountLink(c))
                 );
-                for (const camp of matchingCamps) {
+                for (const camp of sortCampaignsByPriority(matchingCamps, [], 'smart')) {
                     if (validateCampaign(camp, inventory).isValid) {
                         if (!isCampaignFinished(camp, inventory)) {
                             eligible.push(camp);
@@ -1854,7 +2013,10 @@ async function runMasterFarmLoop() {
                     startFarmAction(targetCampaign, true);
                 }
             } else {
-                if (!document.hidden) {
+                // Selected campaign but no stream open (no live streamers last time): retry every minute
+                if (!activeFarmingChannelLogin && !farmStartInFlight && now - lastFarmStartAt > 60000) {
+                    startFarmAction(targetCampaign, true);
+                } else if (!document.hidden) {
                     startFarmingSimulation(targetCampaign, false, true, 'farmPanel');
                 }
             }
@@ -1939,6 +2101,13 @@ async function fetchAndUpdateCampaigns() {
                 } else {
                     currentGlobalDropSession = dropRes?.data?.currentUser?.dropCurrentSession || null;
                 }
+                if (currentGlobalDropSession) noteLiveMinutes(currentGlobalDropSession.dropID, Number(currentGlobalDropSession.currentMinutesWatched));
+                const sessionGain = progressMonitor.recordSession(currentGlobalDropSession);
+                const farmed = sessionGain > 0 && allCampaigns.find(c => c.id === activeFarmingCampaignId);
+                const sessionDrop = farmed && farmed.timeBasedDrops?.find(d => d.id === currentGlobalDropSession.dropID);
+                if (sessionDrop) {
+                    addLog(`[${farmed.game?.displayName}] Progress on "${sessionDrop.name}": +${sessionGain}m (${currentGlobalDropSession.currentMinutesWatched}m)`, 'farm');
+                }
             }
         }
 
@@ -1965,7 +2134,8 @@ async function fetchAndUpdateCampaigns() {
 
             const start = new Date(c.startAt);
             const end = new Date(c.endAt);
-            const drops = (c.timeBasedDrops || []).filter(d => c.isBadgeOrQuest || (d.requiredMinutesWatched || 0) > 0);
+            // Sub-only drops cannot be earned by watching: remove them, keep the rest of the campaign
+            const drops = (c.timeBasedDrops || []).filter(d => c.isBadgeOrQuest || ((d.requiredMinutesWatched || 0) > 0 && !isSubOnlyDrop(d)));
             if (drops.length === 0) continue;
 
             c.timeBasedDrops = drops;
@@ -1995,6 +2165,13 @@ async function fetchAndUpdateCampaigns() {
                     }
                     d.self.isClaimed = isClaimed;
                     d.self.currentMinutesWatched = isClaimed ? d.requiredMinutesWatched : 0;
+                }
+            }
+            // Live minutes (PubSub / drop session) can be newer than the cached lists
+            for (const d of c.timeBasedDrops) {
+                const live = liveDropMinutes.get(d.id);
+                if (live !== undefined && d.self && !d.self.isClaimed && live > (d.self.currentMinutesWatched || 0)) {
+                    d.self.currentMinutesWatched = Math.min(live, d.requiredMinutesWatched || live);
                 }
             }
             finalCampaigns.push(c);
@@ -2046,10 +2223,13 @@ async function fetchAndUpdateCampaigns() {
 
 let deviceAuthPollInterval = null;
 let deviceAutoOpenTimerInterval = null;
+let deviceAuthFlowId = 0;
 let currentVerificationUrl = '';
 let currentDeviceUserCode = '';
 
 async function startDeviceAuthFlow() {
+    // Any older flow (double click, "Log In Again") is cancelled by this id
+    const flowId = ++deviceAuthFlowId;
     const modal = document.getElementById('deviceAuthModal');
     const codeDisplay = document.getElementById('deviceCodeDisplay');
     const statusText = document.getElementById('deviceAuthStatusText');
@@ -2071,6 +2251,7 @@ async function startDeviceAuthFlow() {
 
     try {
         const data = await window.electronAPI.requestDeviceCode();
+        if (flowId !== deviceAuthFlowId) return; // superseded by a newer flow or the modal was closed
         if (data.error || !data.user_code) {
             if (statusText) statusText.innerText = `Error: ${data.error || 'Failed to request activation code'}`;
             return;
@@ -2108,9 +2289,17 @@ async function startDeviceAuthFlow() {
         }, 1000);
 
         const pollInterval = Math.max((data.interval || 5) * 1000, 3000);
-        deviceAuthPollInterval = setInterval(async () => {
+        let pollInFlight = false;
+        const myPollInterval = setInterval(async () => {
+            if (flowId !== deviceAuthFlowId) {
+                clearInterval(myPollInterval);
+                return;
+            }
+            if (pollInFlight) return;
+            pollInFlight = true;
             try {
                 const tokenRes = await window.electronAPI.pollDeviceToken(data.device_code);
+                if (flowId !== deviceAuthFlowId) return;
                 if (tokenRes.access_token) {
                     clearInterval(deviceAuthPollInterval);
                     deviceAuthPollInterval = null;
@@ -2126,11 +2315,16 @@ async function startDeviceAuthFlow() {
                     const tokens = {
                         auth: `OAuth ${tokenRes.access_token}`,
                         clientId: 'kimne78kx3ncx6brgo4mv6wki5h1ko',
-                        integrity: accountTokens?.integrity || ''
+                        integrity: accountTokens?.integrity || '',
+                        deviceId: accountTokens?.deviceId || ''
                     };
                     tokenProcessingStarted = false;
+                    // Saves the token in the main process, which also signs the hidden
+                    // twitch.tv windows in (auth-token cookie) before processTokens starts farming
+                    try { await window.electronAPI.saveTokens(tokens); } catch (e) { console.error(e); }
                     processTokens(tokens);
-                } else if (tokenRes.error && tokenRes.error !== 'authorization_pending') {
+                } else if (tokenRes.error && tokenRes.error !== 'authorization_pending' && tokenRes.error !== 'slow_down' &&
+                           tokenRes.message !== 'authorization_pending') {
                     clearInterval(deviceAuthPollInterval);
                     deviceAuthPollInterval = null;
                     if (deviceAutoOpenTimerInterval) {
@@ -2143,8 +2337,11 @@ async function startDeviceAuthFlow() {
                 }
             } catch (e) {
                 console.error("Device token poll exception:", e);
+            } finally {
+                pollInFlight = false;
             }
         }, pollInterval);
+        deviceAuthPollInterval = myPollInterval;
 
     } catch (e) {
         if (statusText) statusText.innerText = `Failed: ${e.message}`;
@@ -2153,6 +2350,7 @@ async function startDeviceAuthFlow() {
 }
 
 function closeDeviceAuthModal() {
+    deviceAuthFlowId++; // cancels a flow still waiting for its device code
     if (deviceAuthPollInterval) {
         clearInterval(deviceAuthPollInterval);
         deviceAuthPollInterval = null;
@@ -2216,8 +2414,8 @@ function showIntegrityFailedUI() {
             Twitch security token could not be refreshed automatically. Interactive login required.
           </p>
           <div style="display: flex; gap: 10px; justify-content: center;">
-            <button class="btn-primary" onclick="startDeviceAuthFlow()" style="padding: 8px 18px; width: auto;">Log In Again</button>
-            <button class="btn-secondary" onclick="retryIntegrityCheck()" style="padding: 8px 16px; width: auto;">Retry</button>
+            <button class="btn-primary" data-action="login" style="padding: 8px 18px; width: auto;">Log In Again</button>
+            <button class="btn-secondary" data-action="retryIntegrity" style="padding: 8px 16px; width: auto;">Retry</button>
           </div>
       </div>
     `;
@@ -2243,13 +2441,19 @@ window.electronAPI.onIntegrityRefreshFailed((data) => {
 });
 
 function handleAuthExpired() {
+    if (!accountTokens) return; // already handled
     addLog(`Twitch session has expired or is invalid. Please log in again.`, 'error');
     showToast('Twitch session expired. Please log in again.', 'error');
-    
-    localStorage.removeItem('accountTokens');
-    accountTokens = null;
+    desktopNotify('Twitch session expired', 'Farming stopped. Open the app and log in again.');
 
+    accountTokens = null;
+    window.electronAPI.clearTokens().catch(() => {});
+
+    // Without a session the farm loop can only fail: switch it off
+    masterAutoFarmEnabled = false;
+    manualOverrideId = null;
     haltCurrentFarmWorker();
+    updateMasterAutoFarmUI();
     
     try {
         window.electronAPI.wsDisconnect();
@@ -2281,7 +2485,7 @@ function handleAuthExpired() {
             <div style="grid-column: 1/-1; background: rgba(239, 68, 68, 0.1); border: 1px solid var(--danger); padding: 24px; border-radius: 12px; text-align: center; margin: 20px 0;">
                 <h3 style="color: var(--danger); margin-bottom: 10px; font-size: 18px;">Authentication Expired</h3>
                 <p style="font-size: 14px; margin-bottom: 18px; color: var(--text-secondary); max-width: 500px; margin-left: auto; margin-right: auto;">Your Twitch session has expired. Please log in again to continue auto-farming.</p>
-                <button class="btn-primary" onclick="startDeviceAuthFlow()" style="padding: 10px 24px; width: auto; margin: 0 auto;">Log In Again</button>
+                <button class="btn-primary" data-action="login" style="padding: 10px 24px; width: auto; margin: 0 auto;">Log In Again</button>
             </div>
         `;
     }
@@ -2293,7 +2497,7 @@ async function processTokens(tokens, fromStorage = false) {
 
     tokenProcessingStarted = true;
     accountTokens = tokens;
-    localStorage.setItem('accountTokens', JSON.stringify(tokens));
+    if (!fromStorage) persistTokens();
 
     if (integritySafetyTimer) {
         clearTimeout(integritySafetyTimer);
@@ -2302,14 +2506,12 @@ async function processTokens(tokens, fromStorage = false) {
     addLog(`Tokens captured and saved`, 'system');
 
     let displayName = 'Connected';
-    let login = '';
     let avatarUrl = '';
     try {
         const userRes = await window.electronAPI.getUserInfo(tokens);
         const user = userRes?.data?.currentUser;
         if (user) {
             displayName = user.displayName || user.login || 'User';
-            login = user.login || '';
             avatarUrl = user.profileImageURL || '';
             currentUserId = user.id;
             addLog(`Logged in as ${displayName}`, 'system');
@@ -2334,7 +2536,7 @@ async function processTokens(tokens, fromStorage = false) {
     const loginBtnEl = getEl('loginBtn');
 
     if (userDot) userDot.className = 'status-indicator green';
-    if (userText) userText.innerHTML = `<b>${displayName}</b>`;
+    if (userText) userText.innerHTML = `<b>${escapeHtml(displayName)}</b>`;
     if (userAvatarEl) {
         if (avatarUrl) {
             userAvatarEl.src = avatarUrl;
@@ -2349,15 +2551,21 @@ async function processTokens(tokens, fromStorage = false) {
         loginBtnEl.style.padding = '3px 8px';
         loginBtnEl.style.fontSize = '11px';
         loginBtnEl.onclick = async () => {
-            localStorage.removeItem('accountTokens');
+            // Stop everything first: a reload alone left the hidden farm window running
+            masterAutoFarmEnabled = false;
+            manualOverrideId = null;
+            haltCurrentFarmWorker();
+            if (farmingInterval) { clearInterval(farmingInterval); farmingInterval = null; }
+            accountTokens = null;
             try { await window.electronAPI.wsDisconnect(); } catch (e) {}
+            try { await window.electronAPI.clearTokens(); } catch (e) {}
             location.reload();
         };
     }
 
     const statsAccountName = document.getElementById('statsAccountName');
     if (statsAccountName) {
-        statsAccountName.innerHTML = displayName;
+        statsAccountName.textContent = displayName;
         statsAccountName.style.color = 'var(--success)';
     }
 
@@ -2370,42 +2578,53 @@ async function processTokens(tokens, fromStorage = false) {
         campaignsContainer.innerHTML = '<p style="color: var(--text-secondary);">No active campaigns found.</p>';
         renderIdlePlaceholder();
     }
+    // One polling interval only (re-login and "Retry" used to stack them)
+    if (farmingInterval) clearInterval(farmingInterval);
     farmingInterval = setInterval(fetchAndUpdateCampaigns, 30000);
     triggerAutoStartFarm();
 }
 
 window.electronAPI.onTokenCaptured(async (data) => {
-    const oldAuth = accountTokens ? accountTokens.auth : null;
-    const oldIntegrity = accountTokens ? accountTokens.integrity : null;
+    if (!data) return;
 
-    if (!accountTokens) accountTokens = { auth: '', integrity: '', clientId: '', deviceId: '' };
+    // Not logged in: the app session comes from the device-code login only.
+    // A captured web token is used just when we have nothing else.
+    if (!accountTokens || !accountTokens.auth) {
+        if (!data.auth) return;
+        accountTokens = { auth: data.auth, integrity: data.integrity || '', clientId: data.clientId || '', deviceId: data.deviceId || '' };
+        persistTokens();
+        processTokens(accountTokens);
+        return;
+    }
 
-    if (data.auth) accountTokens.auth = data.auth;
-    if (data.integrity) accountTokens.integrity = data.integrity;
-    if (data.clientId) accountTokens.clientId = data.clientId;
-    if (data.deviceId) accountTokens.deviceId = data.deviceId;
+    const oldIntegrity = accountTokens.integrity;
 
-    localStorage.setItem('accountTokens', JSON.stringify(accountTokens));
+    // The hidden windows use the same token (auth-token cookie), so a different captured
+    // Authorization would mean a stale web session: keep the app's own token.
+    if (data.integrity) {
+        accountTokens.integrity = data.integrity;
+        // The integrity token is bound to the device id it was issued for
+        if (data.deviceId) accountTokens.deviceId = data.deviceId;
+        if (data.clientId) accountTokens.clientId = data.clientId;
+    }
+    persistTokens();
 
-    const authChanged = oldAuth && data.auth && oldAuth !== data.auth;
-
-    if (accountTokens.auth && accountTokens.auth.includes('OAuth')) {
-        if (!tokenProcessingStarted || authChanged) {
-            if (authChanged) {
-                tokenProcessingStarted = false;
-                if (farmingInterval) {
-                    clearInterval(farmingInterval);
-                    farmingInterval = null;
-                }
-            }
-            processTokens(accountTokens);
-        } else if (data.integrity && data.integrity !== oldIntegrity) {
+    if (data.integrity && data.integrity !== oldIntegrity) {
+        if (integritySafetyTimer) {
+            clearTimeout(integritySafetyTimer);
+            integritySafetyTimer = null;
+        }
+        addLog('🔒 [Security] Security token refreshed.', 'system');
+        if (!tokenProcessingStarted) {
+            processTokens(accountTokens, true);
+        } else {
             await fetchAndUpdateCampaigns();
         }
     }
 });
 
 setInterval(() => {
+    if (!accountTokens || !accountTokens.auth) return;
     if (masterAutoFarmEnabled || activeFarmingCampaignId) runMasterFarmLoop();
 }, 10000);
 
@@ -2446,13 +2665,46 @@ function setupCampaignsListEvents() {
 }
 
 // Side Preview Drawer Logic
+let drawerCampaignId = null;
+
+// Order the arrows walk through: the campaign list as shown, else every campaign
+function drawerSequence() {
+    return (filteredCampaigns && filteredCampaigns.length ? filteredCampaigns : allCampaigns).filter(c => c && c.game);
+}
+
+function stepPreviewDrawer(direction) {
+    const list = drawerSequence();
+    if (!list.length) return;
+    const i = list.findIndex(c => c.id === drawerCampaignId);
+    const next = list[(i === -1 ? 0 : i + direction + list.length) % list.length];
+    openPreviewDrawer(next);
+}
+
+function closePreviewDrawer() {
+    const drawer = getEl('previewDrawer');
+    if (drawer) drawer.classList.remove('drawer-open');
+    drawerCampaignId = null;
+    document.querySelectorAll('.campaign-card.is-previewed').forEach(el => el.classList.remove('is-previewed'));
+}
+
 function openPreviewDrawer(campaign) {
     const drawer = getEl('previewDrawer');
     const content = getEl('previewDrawerContent');
     if (!drawer || !content || !campaign) return;
 
-    previewCampaignId = campaign.id;
     drawer.classList.add('drawer-open');
+    drawerCampaignId = campaign.id;
+    const seq = drawerSequence();
+    const pos = seq.findIndex(c => c.id === campaign.id);
+    const posEl = getEl('previewDrawerPos');
+    if (posEl) posEl.textContent = pos === -1 ? '' : `${pos + 1} / ${seq.length}`;
+    // Highlight the card being previewed and keep it in view while stepping with the arrows
+    document.querySelectorAll('.campaign-card.is-previewed').forEach(el => el.classList.remove('is-previewed'));
+    const card = document.querySelector(`.campaign-card[data-arg="${CSS.escape(campaign.id)}"]`);
+    if (card) {
+        card.classList.add('is-previewed');
+        card.scrollIntoView({ block: 'nearest' });
+    }
 
     const drops = (campaign.timeBasedDrops || []).slice().sort((a, b) => a.requiredMinutesWatched - b.requiredMinutesWatched);
     const totalDrops = drops.length;
@@ -2468,7 +2720,7 @@ function openPreviewDrawer(campaign) {
         const dropName = drop.benefitEdges?.[0]?.benefit?.name || drop.name || 'Reward';
         let dropImg = drop.benefitEdges?.[0]?.benefit?.imageAssetURL || '';
         if (dropImg && dropImg.startsWith('//')) dropImg = 'https:' + dropImg;
-        if (!dropImg) dropImg = 'https://static-cdn.jtvnw.net/ttv-boxart/488190-144x192.jpg';
+        dropImg = safeImgUrl(dropImg) || 'https://static-cdn.jtvnw.net/ttv-boxart/488190-144x192.jpg';
 
         const reqMins = drop.requiredMinutesWatched || 0;
         const curMins = Math.min(reqMins, drop.self?.currentMinutesWatched || 0);
@@ -2504,9 +2756,9 @@ function openPreviewDrawer(campaign) {
 
         return `
         <div class="drop-item-row" style="margin-bottom: 8px;">
-            <img src="${dropImg}" onerror="this.onerror=null; this.src='https://static-cdn.jtvnw.net/ttv-boxart/488190-72x96.jpg'"/>
+            <img src="${dropImg}" data-fallback="https://static-cdn.jtvnw.net/ttv-boxart/488190-72x96.jpg"/>
             <div class="drop-info">
-                <h4>${dropName}</h4>
+                <h4>${escapeHtml(dropName)}</h4>
                 <div class="${containerClass}" style="${delayStyle}">
                     <div class="${fillClass}" style="width:${percent}%; ${isClaimed ? 'background: var(--success);' : (percent === 100 ? 'background: var(--warning);' : '')} ${delayStyle}"></div>
                 </div>
@@ -2520,9 +2772,9 @@ function openPreviewDrawer(campaign) {
 
     content.innerHTML = `
         <div style="display: flex; gap: 14px; align-items: center;">
-            <img src="${imgUrl}" style="width: 64px; height: 86px; border-radius: 8px; object-fit: cover; border: 1px solid var(--border-color);" />
+            <img src="${safeImgUrl(imgUrl)}" style="width: 64px; height: 86px; border-radius: 8px; object-fit: cover; border: 1px solid var(--border-color);" />
             <div style="flex: 1;">
-                <h3 style="margin: 0 0 4px 0; font-size: 18px; color: white;">${campaign.game?.displayName}</h3>
+                <h3 style="margin: 0 0 4px 0; font-size: 18px; color: white;">${escapeHtml(campaign.game?.displayName)}</h3>
                 <p style="color: var(--text-secondary); font-size: 12px; margin: 0 0 8px 0;">${totalDrops} Total Rewards · ${claimedDrops} Claimed</p>
                 <div style="display: flex; gap: 6px;">
                     <span class="badge ${isPriority ? 'badge-green' : 'badge-purple'}">${isPriority ? `${ICONS.star(11)} Priority` : 'Standard'}</span>
@@ -2545,7 +2797,7 @@ function openPreviewDrawer(campaign) {
     const btnDrawerStartFarm = getEl('btnDrawerStartFarm');
     if (btnDrawerStartFarm) {
         btnDrawerStartFarm.onclick = () => {
-            drawer.classList.remove('drawer-open');
+            closePreviewDrawer();
             btnNavDashboard.click();
             if (campaign) {
                 manualOverrideId = campaign.id;
@@ -2559,7 +2811,7 @@ function openPreviewDrawer(campaign) {
     const btnDrawerPriorityToggle = getEl('btnDrawerPriorityToggle');
     if (btnDrawerPriorityToggle) {
         btnDrawerPriorityToggle.onclick = () => {
-            togglePriorityGame(campaign.game?.displayName);
+            window.togglePriorityGame(campaign.game?.displayName);
             openPreviewDrawer(campaign);
         };
     }
@@ -2567,18 +2819,31 @@ function openPreviewDrawer(campaign) {
 
 const btnClosePreviewDrawer = getEl('btnClosePreviewDrawer');
 if (btnClosePreviewDrawer) {
-    btnClosePreviewDrawer.onclick = () => {
-        const drawer = getEl('previewDrawer');
-        if (drawer) drawer.classList.remove('drawer-open');
-    };
+    btnClosePreviewDrawer.onclick = closePreviewDrawer;
 }
+if (getEl('btnPreviewPrev')) getEl('btnPreviewPrev').onclick = () => stepPreviewDrawer(-1);
+if (getEl('btnPreviewNext')) getEl('btnPreviewNext').onclick = () => stepPreviewDrawer(1);
 
+// Keyboard: ← → step through campaigns in the preview, Esc closes it (not while typing)
+document.addEventListener('keydown', (e) => {
+    if (!getEl('previewDrawer')?.classList.contains('drawer-open')) return;
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    if (e.key === 'Escape') { closePreviewDrawer(); e.preventDefault(); }
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { stepPreviewDrawer(1); e.preventDefault(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { stepPreviewDrawer(-1); e.preventDefault(); }
+});
+
+let lastCampaignsMarkup = '';
 function renderCampaignsListItems() {
     const campaignsContainer = document.getElementById('campaignsContainer');
     if (!campaignsContainer) return;
 
     const statsCount = document.getElementById('statsCampaignsCount');
     if (statsCount) statsCount.innerText = filteredCampaigns.length;
+
+    // Hidden list: switchView renders it when it is opened
+    if (viewCampaigns && viewCampaigns.style.display === 'none') return;
 
     const savedList = (localStorage.getItem('autoFarmGames') || '').split(',').map(s => s.trim().toLowerCase());
 
@@ -2597,6 +2862,7 @@ function renderCampaignsListItems() {
 
         if (filteredCampaigns.length === 0) {
             campaignsContainer.innerHTML = '<p style="color: var(--text-secondary); grid-column: 1/-1;">No campaigns found.</p>';
+            lastCampaignsMarkup = '';
             return;
         }
 
@@ -2618,7 +2884,8 @@ function renderCampaignsListItems() {
 
                 const card = document.createElement('div');
                 card.className = 'campaign-card';
-                card.onclick = () => openPreviewDrawer(c);
+                card.dataset.action = 'openCampaign';
+                card.dataset.arg = c.id;
 
                 if (isFinished) {
                     card.style.opacity = '0.4';
@@ -2648,21 +2915,22 @@ function renderCampaignsListItems() {
 
                 card.innerHTML = `
           <div style="position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; z-index: 10;">
-              <button class="btn-ignore-campaign ${isCampIgnored ? 'active-ignore' : ''}" title="${isCampIgnored ? 'Unignore Campaign' : 'Ignore Campaign'}" onclick="event.stopPropagation(); toggleIgnoreCampaign('${c.id}')">
+              <button class="btn-ignore-campaign ${isCampIgnored ? 'active-ignore' : ''}" title="${isCampIgnored ? 'Unignore Campaign' : 'Ignore Campaign'}" data-action="toggleIgnoreCampaign" data-arg="${escapeHtml(c.id)}">
                   ${isCampIgnored ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>' : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'}
               </button>
-              <button class="btn-ignore-campaign ${isGameBanned ? 'active-ignore' : ''}" title="${isGameBanned ? 'Unban Game' : 'Ban Game'}" onclick="event.stopPropagation(); toggleIgnoreGame('${encodeGameParam(c.game?.displayName)}')">
+              <button class="btn-ignore-campaign ${isGameBanned ? 'active-ignore' : ''}" title="${isGameBanned ? 'Unban Game' : 'Ban Game'}" data-action="toggleIgnoreGame" data-arg="${escapeHtml(c.game?.displayName)}">
                   ${isGameBanned ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>' : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>'}
               </button>
           </div>
           
           <div class="campaign-card-header">
-            <img src="${imgUrl}" class="campaign-cover-img" onerror="this.onerror=null; this.src='https://static-cdn.jtvnw.net/ttv-boxart/488190-144x192.jpg'"/>
+            <img src="${safeImgUrl(imgUrl)}" class="campaign-cover-img" data-fallback="https://static-cdn.jtvnw.net/ttv-boxart/488190-144x192.jpg"/>
             <div class="campaign-title-block">
-              <div class="campaign-game-name">${c.game?.displayName}</div>
-              <div style="font-size: 11px; color: var(--text-secondary); display: flex; gap: 6px;">
-                <span>${totalDrops} Rewards</span> · <span>${claimedDrops} Claimed</span>
+              <div class="campaign-game-name">${escapeHtml(c.game?.displayName)}</div>
+              <div style="font-size: 11px; color: var(--text-secondary); display: flex; align-items: center; gap: 6px;">
+                ${isPriority ? `<span class="priority-tag" title="In your priority list">${ICONS.star(10)} Priority</span>` : ''}<span>${totalDrops} Rewards</span> · <span>${claimedDrops} Claimed</span>
               </div>
+              ${needsAccountLink(c) ? `<div class="account-link-badge" data-action="openCampaignLink" data-arg="${escapeHtml(c.id)}" title="Rewards can only be claimed after linking your game account. Opens the campaign on twitch.tv">${ICONS.warn(11)} Account not linked</div>` : ''}
               <div style="font-size: 11px; margin-top: 2px;">
                 ${isFinished ? `<span style="color:var(--success); font-weight:700; display:inline-flex; align-items:center; gap:3px;">${ICONS.check(11)} Completed</span>` : `<span style="color:var(--warning); display:inline-flex; align-items:center; gap:3px;">${ICONS.clock(11)} Ends ${endStr}</span>`}
               </div>
@@ -2679,27 +2947,33 @@ function renderCampaignsListItems() {
             }
         });
 
+        // The periodic refresh usually changes nothing: keep the DOM (and loaded images) as is
+        const markup = [...fragment.children].map(el => el.outerHTML).join('');
+        if (markup === lastCampaignsMarkup && campaignsContainer.childElementCount) return;
+        lastCampaignsMarkup = markup;
         campaignsContainer.innerHTML = '';
         campaignsContainer.appendChild(fragment);
+        if (drawerCampaignId) {
+            const card = campaignsContainer.querySelector(`.campaign-card[data-arg="${CSS.escape(drawerCampaignId)}"]`);
+            if (card) card.classList.add('is-previewed');
+        }
     } catch (globalErr) {
         addLog(`UI Rendering failed: ${globalErr.message}`, 'error');
     }
 }
 
 function haltCurrentFarmWorker() {
-    if (preCheckTimer) { clearTimeout(preCheckTimer); preCheckTimer = null; }
+    farmStartSeq++; // cancels a startFarmAction that is still checking channels
+    farmStartInFlight = false;
     window.electronAPI.stopFarm();
     currentFarmingChannelId = null;
     activeFarmingCampaignId = null;
     activeFarmingChannelLogin = null;
-    campaignIdBeingStarted = null;
     
     window.electronAPI.updateTrayTooltip('Idle');
     updateHeaderFarmWidget();
 
-    const farmStatus = document.getElementById('farmStatus');
-    if (farmStatus) farmStatus.innerText = 'Idle';
-
+    progressMonitor.stop();
     const stallStatus = document.getElementById('stallStatus');
     if (stallStatus) stallStatus.innerHTML = '';
 }
@@ -2707,7 +2981,6 @@ function haltCurrentFarmWorker() {
 function stopFarmAction(campaign) {
     addLog(`Stopping farm session...`, 'system');
     masterAutoFarmEnabled = false;
-    campaignIdBeingStarted = null;
     
     const targetCamp = campaign || allCampaigns.find(c => c.id === (currentFarmCampaignId || activeFarmingCampaignId));
 
@@ -2736,116 +3009,105 @@ window.startFarmAction = startFarmAction;
 window.stopFarmAction = stopFarmAction;
 
 async function startFarmAction(campaign, isAuto = false) {
-    campaignIdBeingStarted = campaign.id;
+    if (!campaign) return;
+    const seq = ++farmStartSeq;
+    const isCancelled = () => seq !== farmStartSeq;
+
+    // A different campaign: streamers skipped for the previous one are fine again
+    if (lastStartedCampaignId !== campaign.id) {
+        sessionSkippedStreamers.clear();
+        lastStartedCampaignId = campaign.id;
+    }
+
     activeFarmingCampaignId = campaign.id;
+    farmStartInFlight = true;
+    lastFarmStartAt = Date.now();
     startFarmingSimulation(campaign, false, false, 'farmPanel');
-
-    const btnRunFarm = document.getElementById('btnRunFarm');
-    const btnStopFarm = document.getElementById('btnStopFarm');
-    const farmStatus = document.getElementById('farmStatus');
-
-    if (btnRunFarm) btnRunFarm.style.display = 'none';
-    if (btnStopFarm) btnStopFarm.style.display = 'flex';
-
-    if (farmStatus) farmStatus.innerHTML = `<span style="color: var(--text-secondary); display:inline-flex; align-items:center; gap:4px;">${ICONS.search(12)} Searching for streamer...</span>`;
 
     try {
         let whitelistedLogins = null;
         if (campaign.allow?.isEnabled && campaign.allow?.channels && campaign.allow.channels.length > 0) {
-            whitelistedLogins = campaign.allow.channels.map(ch => ch.name);
+            whitelistedLogins = campaign.allow.channels.map(ch => ch.name).filter(Boolean);
         }
 
-        const res = await window.electronAPI.findStreamer(campaign.game?.displayName || '', accountTokens, whitelistedLogins);
-        if (campaignIdBeingStarted !== campaign.id) return;
+        const res = await window.electronAPI.findStreamer(
+            { id: campaign.game?.id || '', name: campaign.game?.displayName || '' },
+            accountTokens,
+            whitelistedLogins
+        );
+        if (isCancelled()) return;
+        if (res?.error === 'AUTH_EXPIRED') {
+            handleAuthExpired();
+            return;
+        }
 
         const streams = res?.data?.game?.streams?.edges || [];
 
-        const validStreams = streams.filter(s => {
-            if (whitelistedLogins) return true;
-
-            const tags = (s.node.freeformTags || []).map(t => t.name.toLowerCase());
+        // With Twitch's DROPS_ENABLED filter (or an allow-list) every stream already qualifies;
+        // otherwise fall back to guessing from the title and tags.
+        const validStreams = (whitelistedLogins || res?.dropsFiltered) ? streams : streams.filter(s => {
+            const tags = (s.node.freeformTags || []).map(t => (t.name || '').toLowerCase());
             const title = (s.node.title || '').toLowerCase();
-
             return tags.some(t => t.includes('drops')) ||
                 title.includes('drops') ||
-                title.includes('!drops') ||
                 title.includes('дропс');
         });
 
-        if (activeFarmingCampaignId !== campaign.id) {
-            sessionSkippedStreamers.clear();
-        }
-
         const now = Date.now();
-        const availableStreams = validStreams.filter(s => {
-            const login = (s.node?.broadcaster?.login || '').toLowerCase();
-            const isBlacklisted = streamerBlacklist[login] && now <= streamerBlacklist[login];
-            const isSessionSkipped = sessionSkippedStreamers.has(login);
-            return !login || (!isBlacklisted && !isSessionSkipped);
-        });
+        const isUsable = (login) => {
+            const l = (login || '').toLowerCase();
+            if (!l) return false;
+            const isBlacklisted = streamerBlacklist[l] && now <= streamerBlacklist[l];
+            return !isBlacklisted && !sessionSkippedStreamers.has(l);
+        };
+        const availableStreams = validStreams.filter(s => isUsable(s.node?.broadcaster?.login));
 
         let targetStreamerNode = null;
-        const targetGameId = campaign.game?.id;
         const targetGameName = (campaign.game?.displayName || '').toLowerCase();
+        let preCheckRejectedAll = false;
 
-        // GQL Pre-Check: verify active drops on channel before starting stream
-        for (const candidate of availableStreams.slice(0, 5)) {
-            const streamerId = candidate.node?.broadcaster?.id;
-            const login = candidate.node?.broadcaster?.login;
-            if (!streamerId || !login) continue;
+        // Pre-check: ask Twitch which campaigns each candidate gives this account, in one request.
+        // Exact match on the campaign id, so a channel with another campaign of the same game is skipped.
+        const candidates = availableStreams.slice(0, 30);
+        const check = candidates.length
+            ? await window.electronAPI.getChannelsCampaigns(candidates.map(c => c.node?.broadcaster?.id), accountTokens).catch(e => ({ error: e.message }))
+            : null;
+        if (isCancelled()) return;
 
-            const isWhitelisted = whitelistedLogins && whitelistedLogins.length > 0;
-
-            try {
-                const dropCheck = await window.electronAPI.checkChannelDrops(streamerId, accountTokens);
-                const activeCampaignsOnChannel = dropCheck?.data?.channelDropCampaignsProgress || [];
-
-                const isConfirmed = isWhitelisted || (activeCampaignsOnChannel.length > 0 && activeCampaignsOnChannel.some(dc =>
-                    (dc.game?.id && String(dc.game.id) === String(targetGameId)) ||
-                    (dc.game?.name && dc.game.name.toLowerCase() === targetGameName) ||
-                    (dc.name && dc.name.toLowerCase().includes(targetGameName)) ||
-                    dc.id === campaign.id
-                ));
-
-                if (isConfirmed) {
-                    const tagInfo = isWhitelisted ? ' (Whitelisted Channel)' : '';
-                    addLog(`✓ [GQL Pre-Check] @${login} has confirmed active Drops for ${campaign.game?.displayName || campaign.name}${tagInfo}!`, 'success');
-                    targetStreamerNode = candidate.node;
-                    break;
-                } else if (dropCheck?.data) {
-                    addLog(`⚠️ [GQL Pre-Check] @${login} drops inactive for ${campaign.game?.displayName || campaign.name}. Trying next candidate...`, 'warn');
-                    sessionSkippedStreamers.add(login.toLowerCase());
-                } else {
-                    // Query error or challenge: fallback to watching this stream
-                    targetStreamerNode = candidate.node;
-                    break;
-                }
-            } catch (err) {
-                console.error("GQL Pre-check error:", err);
-                targetStreamerNode = candidate.node;
-                break;
+        if (check && !check.error) {
+            const confirmed = candidates.filter(c => (check.byChannel[String(c.node?.broadcaster?.id)] || []).includes(campaign.id));
+            for (const c of candidates) {
+                if (!confirmed.includes(c)) sessionSkippedStreamers.add((c.node?.broadcaster?.login || '').toLowerCase());
             }
+            if (confirmed.length) {
+                targetStreamerNode = confirmed[0].node;
+                addLog(`✓ [Pre-Check] @${targetStreamerNode.broadcaster.login} gives "${campaign.name || targetGameName}" to this account (${confirmed.length} of ${candidates.length} live channels do).`, 'success');
+            } else {
+                preCheckRejectedAll = true;
+                addLog(`[Pre-Check] None of ${candidates.length} live channels give "${campaign.name || targetGameName}" to this account.`, 'warn');
+            }
+        } else if (candidates.length) {
+            // Twitch did not answer: watch the first candidate, the stall check will judge it
+            addLog(`[Pre-Check] Could not verify channels (${check?.error || 'no answer'}). Trying @${candidates[0].node?.broadcaster?.login}.`, 'warn');
+            targetStreamerNode = candidates[0].node;
         }
 
         if (!targetStreamerNode) {
-            if (availableStreams.length > 0) {
-                targetStreamerNode = availableStreams[0].node;
-            } else if (streams.length > 0) {
-                targetStreamerNode = streams[0].node;
+            // Fallback: a candidate we did not get to pre-check (beyond the first 5). Never one that
+            // was just rejected, blacklisted or skipped.
+            const fallback = preCheckRejectedAll ? null : availableStreams.find(s => isUsable(s.node?.broadcaster?.login));
+            if (fallback) {
+                targetStreamerNode = fallback.node;
             } else {
                 const gameName = campaign.game?.displayName || 'Game';
                 addLog(`No live streamers found for ${gameName}.`, 'warn');
                 showToast(`No live streamers found for ${gameName}`, 'warn');
-                if (farmStatus) farmStatus.innerText = 'No live streamers found.';
-                if (btnRunFarm) btnRunFarm.style.display = 'flex';
-                if (btnStopFarm) btnStopFarm.style.display = 'none';
 
-                if (!manualOverrideId) {
+                if (manualOverrideId !== campaign.id && masterAutoFarmEnabled) {
                     stallBlacklist[campaign.id] = Date.now() + 30 * 60 * 1000;
                     delete campaignFailedStreamerCounts[campaign.id];
-
                     setTimeout(() => {
-                        cycleCampaign(1, true);
+                        if (!isCancelled()) advanceToNextCampaign();
                     }, 600);
                 }
                 return;
@@ -2865,16 +3127,26 @@ async function startFarmAction(campaign, isAuto = false) {
         }
 
         window.electronAPI.startFarm(streamerLogin);
+        window.electronAPI.wsWatchChannel(streamerId);
+        if (needsAccountLink(campaign) && !unlinkedWarned.has(campaign.id)) {
+            rememberUnlinkedWarned(campaign.id);
+            addLog(`[Account] "${campaign.name}" (${campaign.game?.displayName}): your game account is not linked, rewards can only be claimed after linking it.`, 'warn');
+            desktopNotify('Game account not linked', `${campaign.game?.displayName}: link it on the campaign page to claim the rewards.`);
+        }
         window.electronAPI.updateTrayTooltip(`Farming: ${campaign.game?.displayName || 'Game'}`);
         addLog(`Watching ${streamerLogin}...`, 'farm');
         showToast(`Farming ${campaign.game?.displayName} on ${streamerLogin}`, 'success');
 
-        progressionTracker[campaign.id] = { mins: -1, time: Date.now() };
+        progressMonitor.stop();
+        ensureProgressWatch(campaign);
 
         updateHeaderFarmWidget();
         setTimeout(fetchAndUpdateCampaigns, 3000);
     } catch (e) {
-        if (btnRunFarm) btnRunFarm.style.display = 'flex';
+        console.error('startFarmAction failed:', e);
+        addLog(`Failed to start farm: ${e.message}`, 'error');
+    } finally {
+        if (seq === farmStartSeq) farmStartInFlight = false;
     }
 }
 
@@ -2892,9 +3164,10 @@ window.startFarmingSimulationById = (id, autoStart = false) => {
             openPreviewDrawer(campaign);
         }
     }
-}
+};
 
-function startFarmingSimulation(campaign, autoStart = false, updateOnly = false, targetPanelId = 'farmPanel') {
+// The second parameter (autoStart) is unused and kept for call compatibility.
+function startFarmingSimulation(campaign, _autoStart = false, updateOnly = false, targetPanelId = 'farmPanel') {
     if (targetPanelId === 'farmPanel') {
         if (!updateOnly) {
             currentFarmCampaignId = campaign.id;
@@ -2912,7 +3185,6 @@ function startFarmingSimulation(campaign, autoStart = false, updateOnly = false,
     let activeDropNameForUI = '';
 
     // Calculate progress statistics
-    let activeDropObj = null;
     let activePercent = 0;
     let activeCurrentMins = 0;
     let activeReqMins = 0;
@@ -2921,7 +3193,7 @@ function startFarmingSimulation(campaign, autoStart = false, updateOnly = false,
         const dropName = drop.benefitEdges?.[0]?.benefit?.name || `Reward ${index + 1}`;
         let dropImg = drop.benefitEdges?.[0]?.benefit?.imageAssetURL || '';
         if (dropImg && dropImg.startsWith('//')) dropImg = 'https:' + dropImg;
-        if (!dropImg) dropImg = 'https://static-cdn.jtvnw.net/ttv-boxart/488190-144x192.jpg';
+        dropImg = safeImgUrl(dropImg) || 'https://static-cdn.jtvnw.net/ttv-boxart/488190-144x192.jpg';
 
         let requiredMins = drop.requiredMinutesWatched;
         const selfStats = drop.self || {};
@@ -2946,24 +3218,20 @@ function startFarmingSimulation(campaign, autoStart = false, updateOnly = false,
             currentlyFoundUnfinished = true;
             isActiveDrop = true;
             activeDropNameForUI = dropName;
-            activeDropObj = drop;
             activePercent = percent;
             activeCurrentMins = currentMins;
             activeReqMins = requiredMins;
         }
 
         let statusHtml;
-        let barColor = 'var(--accent-color)';
         let containerClass = 'drop-progress-bar';
         let fillClass = 'drop-progress-bar-fill';
         const delayStyle = `--delay: -${(index * 0.45).toFixed(2)}s;`;
 
         if (isClaimed) {
             statusHtml = `<span style="color: var(--success); display:inline-flex; align-items:center; gap:3px;">${ICONS.check(12)} Claimed</span>`;
-            barColor = 'var(--success)';
         } else if (percent === 100) {
             statusHtml = `<span style="color: var(--warning); display:inline-flex; align-items:center; gap:3px;">${ICONS.gift(12)} Ready to claim</span>`;
-            barColor = 'var(--warning)';
             containerClass += ' is-claimable';
             fillClass += ' progress-claimable-active';
         } else {
@@ -2981,9 +3249,9 @@ function startFarmingSimulation(campaign, autoStart = false, updateOnly = false,
 
         return `
      <div class="drop-item-row">
-         <img src="${dropImg}" onerror="this.onerror=null; this.src='https://static-cdn.jtvnw.net/ttv-boxart/488190-72x96.jpg'" />
+         <img src="${dropImg}" data-fallback="https://static-cdn.jtvnw.net/ttv-boxart/488190-72x96.jpg" />
          <div class="drop-info">
-             <h4>${dropName}</h4>
+             <h4>${escapeHtml(dropName)}</h4>
              <div class="${containerClass}" style="${delayStyle}">
                  <div class="${fillClass}" style="width:${percent}%; ${isClaimed ? 'background: var(--success);' : (percent === 100 ? 'background: var(--warning);' : '')} ${delayStyle}"></div>
              </div>
@@ -3007,7 +3275,7 @@ function startFarmingSimulation(campaign, autoStart = false, updateOnly = false,
                 // In-place update existing DOM elements! Smooth width transition & continuous keyframe animation
                 const metaEl = heroCard.querySelector('.hero-streamer-meta');
                 if (metaEl) {
-                    const newMetaHtml = `<span>Farming: <b>${activeDropNameForUI || 'Drop Reward'}</b></span><span>· ${activePercent}% (${activeCurrentMins}m / ${activeReqMins}m)</span>`;
+                    const newMetaHtml = `<span>Farming: <b>${escapeHtml(activeDropNameForUI || 'Drop Reward')}</b></span><span>· ${activePercent}% (${activeCurrentMins}m / ${activeReqMins}m)</span>`;
                     if (metaEl.innerHTML !== newMetaHtml) metaEl.innerHTML = newMetaHtml;
                 }
                 const heroBar = heroCard.querySelector('.progress-bar');
@@ -3018,23 +3286,23 @@ function startFarmingSimulation(campaign, autoStart = false, updateOnly = false,
             } else {
                 heroCard.setAttribute('data-farming-channel', activeFarmingChannelLogin || '');
                 heroCard.innerHTML = `
-                    <img src="${getGameImageUrl(campaign.game, 120, 160)}" class="hero-game-cover" onerror="this.onerror=null; this.src='../assets/icon.png'"/>
+                    <img src="${safeImgUrl(getGameImageUrl(campaign.game, 120, 160))}" class="hero-game-cover" data-fallback="../assets/icon.png"/>
                     <div class="hero-stream-info" style="display: flex; flex-direction: column; justify-content: space-between; flex: 1; min-width: 0;">
                         <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; width: 100%;">
                             <div style="display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1;">
                                 <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                                     <span class="badge badge-live">STREAMING NOW</span>
-                                    <span class="badge badge-purple">${campaign.game?.displayName}</span>
+                                    <span class="badge badge-purple">${escapeHtml(campaign.game?.displayName)}</span>
                                 </div>
-                                <div class="hero-game-title" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Watching <span class="streamer-link" title="Open twitch.tv/${activeFarmingChannelLogin} in browser" onclick="event.stopPropagation(); window.electronAPI.openExternal('https://www.twitch.tv/${activeFarmingChannelLogin}')">@${activeFarmingChannelLogin}</span></div>
+                                <div class="hero-game-title" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Watching ${channelLinkHtml(activeFarmingChannelLogin)}</div>
                                 <div class="hero-streamer-meta">
-                                    <span>Farming: <b>${activeDropNameForUI || 'Drop Reward'}</b></span>
+                                    <span>Farming: <b>${escapeHtml(activeDropNameForUI || 'Drop Reward')}</b></span>
                                     <span>· ${activePercent}% (${activeCurrentMins}m / ${activeReqMins}m)</span>
                                 </div>
                             </div>
                             <div class="hero-actions" style="display: flex; gap: 8px; align-items: center; flex-shrink: 0; margin-top: 2px;">
-                                <button class="btn-danger" onclick="stopFarmAction()" title="Stop Farm" style="width: auto; padding: 7px 16px; font-size: 12.5px;">Stop</button>
-                                <button class="btn-secondary" onclick="skipCampaignAction()" title="Skip Campaign" style="width: auto; padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px;">Skip ${ICONS.skip(12)}</button>
+                                <button class="btn-danger" data-action="stopFarm" title="Stop Farm" style="width: auto; padding: 7px 16px; font-size: 12.5px;">Stop</button>
+                                <button class="btn-secondary" data-action="skipCampaign" title="Skip Campaign" style="width: auto; padding: 7px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px;">Skip ${ICONS.skip(12)}</button>
                             </div>
                         </div>
                         <div class="progress-container is-farming" style="margin-top: 14px; width: 100%;">
@@ -3047,20 +3315,20 @@ function startFarmingSimulation(campaign, autoStart = false, updateOnly = false,
             if (dropsContainer) dropsContainer.style.display = 'block';
             heroCard.removeAttribute('data-farming-channel');
             heroCard.innerHTML = `
-                <img src="${getGameImageUrl(campaign.game, 120, 160)}" class="hero-game-cover" onerror="this.onerror=null; this.src='../assets/icon.png'"/>
+                <img src="${safeImgUrl(getGameImageUrl(campaign.game, 120, 160))}" class="hero-game-cover" data-fallback="../assets/icon.png"/>
                 <div class="hero-stream-info" style="display: flex; flex-direction: column; justify-content: space-between; flex: 1; min-width: 0;">
                     <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; width: 100%;">
                         <div style="display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1;">
                             <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                                 <span class="badge badge-purple">READY TO FARM</span>
                             </div>
-                            <div class="hero-game-title" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${campaign.game?.displayName}</div>
+                            <div class="hero-game-title" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(campaign.game?.displayName)}</div>
                             <div class="hero-streamer-meta">
                                 <span>Click Start Farming to connect worker</span>
                             </div>
                         </div>
                         <div class="hero-actions" style="display: flex; gap: 8px; align-items: center; flex-shrink: 0; margin-top: 2px;">
-                            <button class="btn-primary" onclick="startFarmActionById('${campaign.id}', true)" title="Start Farming" style="width: auto; padding: 7px 18px; font-size: 13px;">Start Farming</button>
+                            <button class="btn-primary" data-action="startFarmById" data-arg="${escapeHtml(campaign.id)}" title="Start Farming" style="width: auto; padding: 7px 18px; font-size: 13px;">Start Farming</button>
                         </div>
                     </div>
                     <div class="progress-container" style="margin-top: 14px; width: 100%;">
@@ -3078,9 +3346,9 @@ function startFarmingSimulation(campaign, autoStart = false, updateOnly = false,
         targetPanel.innerHTML = `
         <div style="width: 100%; display: flex; flex-direction: column; gap: 14px;">
             <div style="display: flex; justify-content: space-between; align-items: center;">
-                <h3 style="font-size: 15px; font-weight: 700; color: white;">${campaign.game?.displayName}</h3>
+                <h3 style="font-size: 15px; font-weight: 700; color: white;">${escapeHtml(campaign.game?.displayName)}</h3>
             </div>
-            <div id="dropItemsList" style="width: 100%;" data-campaign-id="${campaign.id}">
+            <div id="dropItemsList" style="width: 100%;" data-campaign-id="${escapeHtml(campaign.id)}">
                 ${itemsHtml}
             </div>
         </div>
@@ -3097,7 +3365,6 @@ function startFarmingSimulation(campaign, autoStart = false, updateOnly = false,
                     const row = existingRows[index];
                     if (!row) return;
 
-                    const dropName = drop.benefitEdges?.[0]?.benefit?.name || `Reward ${index + 1}`;
                     let requiredMins = drop.requiredMinutesWatched;
                     const selfStats = drop.self || {};
                     let currentMins = selfStats.currentMinutesWatched || 0;
@@ -3170,60 +3437,104 @@ function startFarmingSimulation(campaign, autoStart = false, updateOnly = false,
             }
         }
     }
+}
 
-    if (autoStart) {
-        setTimeout(() => {
-            const btn = document.getElementById('btnRunFarm');
-            if (btn && btn.style.display !== 'none') {
-                startFarmAction(campaign, true);
-            }
-        }, 100);
+/**
+ * Real-time progress from PubSub: write it into the campaign data that the UI and
+ * the stall check read, then redraw.
+ */
+function noteLiveMinutes(dropId, minutes) {
+    if (!dropId || !Number.isFinite(minutes)) return;
+    if (minutes > (liveDropMinutes.get(dropId) ?? -1)) liveDropMinutes.set(dropId, minutes);
+}
+
+function applyWsDropProgress(data) {
+    if (!data || !data.dropId) return null;
+    const newMins = Number(data.currentProgress);
+    if (!Number.isFinite(newMins)) return null;
+    noteLiveMinutes(data.dropId, newMins);
+
+    for (const c of allCampaigns) {
+        const drop = c.timeBasedDrops?.find(d => d.id === data.dropId);
+        if (!drop) continue;
+        if (!drop.self) drop.self = {};
+        const oldMins = drop.self.currentMinutesWatched || 0;
+        if (newMins > oldMins) drop.self.currentMinutesWatched = Math.min(newMins, drop.requiredMinutesWatched || newMins);
+        return { campaign: c, drop, oldMins, newMins };
     }
+    return null;
 }
 
 function setupWebSocketListeners() {
     window.electronAPI.onWsDropProgress((data) => {
-        if (data.dropId) {
-            const oldData = wsDropProgress[data.dropId];
-            const newMins = data.currentProgress;
-            const oldMins = oldData ? oldData.current : -1;
+        const applied = applyWsDropProgress(data);
+        if (!applied) return;
+        const { campaign, drop, oldMins, newMins } = applied;
 
-            wsDropProgress[data.dropId] = {
-                current: newMins,
-                required: data.requiredProgress,
-                timestamp: Date.now()
-            };
-
-            if (newMins > oldMins && oldMins !== -1) {
-                const diff = newMins - oldMins;
-                const curr = allCampaigns.find(c => c.id === currentFarmCampaignId);
-                const gameName = curr?.game?.displayName || 'Game';
-                addLog(`[${gameName}] Real-time progress: +${diff}m (${newMins}m)`, 'farm');
-            }
-
-            if (activeFarmingCampaignId && progressionTracker[activeFarmingCampaignId]) {
-                progressionTracker[activeFarmingCampaignId].time = Date.now();
-                campaignFailedStreamerCounts[activeFarmingCampaignId] = 0;
-            }
-
-            const curr = allCampaigns.find(c => c.id === currentFarmCampaignId);
-            if (curr && !document.hidden) {
-                startFarmingSimulation(curr, false, true);
-            }
-            updateRPCStatus();
+        if (newMins > oldMins) {
+            addLog(`[${campaign.game?.displayName || 'Game'}] Real-time progress: +${newMins - oldMins}m (${newMins}m)`, 'farm');
         }
+
+        // Feed the stall detector with the fresh number
+        if (campaign.id === activeFarmingCampaignId && progressMonitor.recordCredit({ dropId: drop.id, minutes: newMins }) > 0) {
+            campaignFailedStreamerCounts[campaign.id] = 0;
+        }
+
+        if (!document.hidden && (campaign.id === currentFarmCampaignId || campaign.id === activeFarmingCampaignId)) {
+            startFarmingSimulation(campaign, false, true);
+        }
+        updateRPCStatus();
     });
 
-    window.electronAPI.onWsDropClaim((data) => {
-        addLog(`[Drop Claimed] Reward claimed via WebSocket! (${data.dropId})`, 'farm');
-        showToast('Reward claimed successfully!', 'success');
+    // Twitch announces that a drop is earned: claim it right away instead of at the next cycle
+    window.electronAPI.onWsDropClaim(async (data) => {
+        const drop = allCampaigns.flatMap(c => c.timeBasedDrops || []).find(d => d.id === data.dropId);
+        const dropName = drop?.name || data.dropId;
+        addLog(`[Drop Ready] "${dropName}" is earned.`, 'farm');
+        if (autoClaimEnabled && data.dropInstanceId && !confirmedClaimIds.has(data.dropInstanceId)) {
+            const res = await window.electronAPI.claimDrop(data.dropInstanceId, accountTokens).catch(e => ({ error: e.message }));
+            const status = res?.data?.claimDropRewards?.status;
+            if (isClaimSuccessStatus(status)) {
+                rememberClaimed(data.dropInstanceId);
+                if (drop?.self) drop.self.isClaimed = true;
+                addLog(`🎉 [Auto-Claim] Successfully claimed "${dropName}"!`, 'success');
+                showToast(`Claimed reward: ${dropName}`, 'success');
+                notifyClaimed(dropName);
+            } else {
+                addLog(`[Auto-Claim] Instant claim of "${dropName}" failed (${res?.errors?.[0]?.message || status || res?.error || 'no result'}). The regular claim cycle will retry.`, 'warn');
+            }
+        }
         fetchAndUpdateCampaigns();
+    });
+
+    // Live / game events of the channel being watched
+    window.electronAPI.onWsChannelEvent((data) => {
+        if (!data || String(data.channelId) !== String(currentFarmingChannelId)) return;
+        const campaign = allCampaigns.find(c => c.id === activeFarmingCampaignId);
+        if (!campaign) return;
+        if (data.kind === 'stream-down') {
+            addLog(`[Farm] @${activeFarmingChannelLogin} stream went down (live event).`, 'system');
+            // Short drops of the connection come back up: confirm with the API a bit later
+            const login = activeFarmingChannelLogin;
+            setTimeout(() => { if (activeFarmingChannelLogin === login) switchIfStreamEnded(campaign, false); }, 20000);
+        } else if (data.kind === 'game-change') {
+            const sameGame = (campaign.game?.id && data.gameId === String(campaign.game.id)) ||
+                (data.game || '').toLowerCase() === (campaign.game?.displayName || '').toLowerCase();
+            if (!sameGame) {
+                addLog(`[Farm] @${activeFarmingChannelLogin} switched category to ${data.game || data.gameId} (live event).`, 'system');
+                switchIfStreamEnded(campaign, false);
+            }
+        }
     });
 
     window.electronAPI.onWsDisconnected((data) => {
         if (data.permanent) {
             addLog('⚠️ WebSocket permanently disconnected. Using polling only.', 'warn');
         }
+    });
+
+    window.electronAPI.onWsAuthError(() => {
+        addLog('⚠️ WebSocket rejected the token (ERR_BADAUTH). Real-time updates off, using polling only.', 'warn');
     });
 
     window.electronAPI.onWsDropEvent((data) => {
@@ -3273,7 +3584,7 @@ async function processAutoClaims(inventory = null) {
         for (const drop of (campaign.timeBasedDrops || [])) {
             const self = drop.self || {};
 
-            if (!self.isClaimed && self.currentMinutesWatched >= drop.requiredMinutesWatched) {
+            if (isDropClaimable(drop, campaign)) {
                 const claimId = self.dropInstanceID;
                 const dropId = drop.id;
 
@@ -3281,10 +3592,10 @@ async function processAutoClaims(inventory = null) {
                 pendingClaims.add(dropId);
                 setTimeout(() => pendingClaims.delete(dropId), 10 * 60 * 1000);
 
-                if (!claimId) {
-                    windowClaimNeeded = true;
-                    continue;
-                }
+                // No instance id = Twitch has not issued the reward yet (or it is a 0-minute
+                // placeholder in the dashboard list): nothing to claim, not even on the page.
+                if (!claimId) continue;
+                if (confirmedClaimIds.has(claimId)) continue;
 
                 const dropName = drop.name || `Reward in ${campaign.name || campaign.id}`;
                 addLog(`[Auto-Claim] Attempting to claim "${dropName}"...`, 'system');
@@ -3299,17 +3610,28 @@ async function processAutoClaims(inventory = null) {
                             handleAuthExpired();
                             return;
                         }
-                        const claimDropResult = res?.data?.claimDrop;
-                        if (claimDropResult && !claimDropResult.error && claimDropResult.dropSelf?.isClaimed) {
+                        const claimResult = res?.data?.claimDropRewards;
+                        if (claimResult && isClaimSuccessStatus(claimResult.status)) {
+                            rememberClaimed(claimId);
+                            if (claimResult.status === 'DROP_INSTANCE_ALREADY_CLAIMED') {
+                                addLog(`[Auto-Claim] "${dropName}" was already claimed.`, 'info');
+                                self.isClaimed = true;
+                                claimSuccess = true;
+                                break;
+                            }
                             addLog(`🎉 [Auto-Claim] Successfully claimed "${dropName}"!`, 'success');
                             showToast(`Claimed reward: ${dropName}`, 'success');
+                            notifyClaimed(dropName);
                             self.isClaimed = true;
                             self.currentMinutesWatched = drop.requiredMinutesWatched;
                             claimSuccessCount++;
                             claimSuccess = true;
                             break;
                         } else {
-                            lastError = claimDropResult?.error?.message || res?.error || 'Unknown error';
+                            lastError = res?.errors?.[0]?.message || claimResult?.status || res?.error || 'no result from Twitch';
+                            if (claimResult && claimResult.isUserAccountConnected === false) {
+                                lastError += ', game account not linked';
+                            }
                         }
                     } catch (err) {
                         lastError = err.message;
@@ -3321,6 +3643,7 @@ async function processAutoClaims(inventory = null) {
                 }
 
                 if (!claimSuccess) {
+                    addLog(`[Auto-Claim] Could not claim "${dropName}" via API (${lastError}). Will try the inventory page.`, 'warn');
                     windowClaimNeeded = true;
                 }
             }
@@ -3357,15 +3680,17 @@ if (btnMinimizeTray) {
 
 // Inventory Search
 let inventorySearchQuery = '';
+let inventorySearchTimer = null;
 
 const inventorySearchInput = getEl('inventorySearch');
 const btnClearInventorySearch = getEl('btnClearInventorySearch');
 
 if (inventorySearchInput) {
     inventorySearchInput.oninput = (e) => {
-        inventorySearchQuery = e.target.value.toLowerCase();
+        inventorySearchQuery = e.target.value.toLowerCase().trim();
         if (btnClearInventorySearch) btnClearInventorySearch.style.display = inventorySearchQuery ? 'flex' : 'none';
-        renderInventory();
+        clearTimeout(inventorySearchTimer);
+        inventorySearchTimer = setTimeout(() => drawInventory(), 120);
     };
 }
 
@@ -3374,9 +3699,14 @@ if (btnClearInventorySearch) {
         if (inventorySearchInput) inventorySearchInput.value = '';
         inventorySearchQuery = '';
         btnClearInventorySearch.style.display = 'none';
-        renderInventory();
+        drawInventory();
     };
 }
+
+// Inventory: grouped once per data change, drawn in pages (one group can hold 1500+ rewards)
+const INVENTORY_PAGE = 12;
+let inventoryModel = null;      // { key, groups: [{ name, img, maxDate, rewards }] }
+const inventoryExpanded = new Map(); // group name -> rewards shown
 
 async function renderInventory() {
     const container = document.getElementById('inventoryContainer');
@@ -3384,131 +3714,128 @@ async function renderInventory() {
 
     if (!accountTokens) {
         container.innerHTML = '<div style="text-align:center; padding:40px; color:var(--text-secondary);">Connect your account to view inventory.</div>';
+        inventoryModel = null;
         return;
     }
+    if (!inventoryModel) container.innerHTML = '<div style="text-align:center; padding:40px; color:var(--text-secondary);">Loading inventory...</div>';
 
     const res = await window.electronAPI.getInventory(accountTokens);
     if (res && res.error === 'AUTH_EXPIRED') {
         handleAuthExpired();
         return;
     }
-    const inProgress = res?.data?.currentUser?.inventory?.dropCampaignsInProgress || [];
-    const history = res?.data?.currentUser?.inventory?.gameEventDrops || [];
-
-    if (history.length === 0) {
-        container.innerHTML = '<div style="text-align:center; padding:40px; color:var(--text-secondary);">No claimed drops found in your history.</div>';
+    if (!res?.data?.currentUser) {
+        if (!inventoryModel) container.innerHTML = '<div style="text-align:center; padding:40px; color:var(--text-secondary);">Could not load inventory. Try again in a moment.</div>';
         return;
     }
+    const inProgress = res.data.currentUser.inventory?.dropCampaignsInProgress || [];
+    const history = res.data.currentUser.inventory?.gameEventDrops || [];
 
-    const itemImageMap = new Map();
-    const allKnownCampaigns = [...allCampaigns, ...inProgress];
+    // Same data as last time: nothing to redraw (switching tabs stays instant)
+    const key = `${history.length}|${history.reduce((m, h) => (h.lastAwardedAt > m ? h.lastAwardedAt : m), '')}|${allCampaigns.length}`;
+    if (inventoryModel && inventoryModel.key === key) return;
+    inventoryModel = { key, groups: groupInventory(history, inProgress) };
+    drawInventory();
+}
 
-    allKnownCampaigns.forEach(c => {
-        c.timeBasedDrops?.forEach(d => {
-            d.benefitEdges?.forEach(be => {
-                if (be.benefit?.id && be.benefit?.imageAssetURL) {
-                    itemImageMap.set(be.benefit.id, be.benefit.imageAssetURL);
-                }
-            });
-        });
-    });
-
-    const groups = {};
-
-    history.forEach(item => {
-        let gameName = "Other Rewards";
-        let gameBoxArt = "";
-
-        const camp = allKnownCampaigns.find(c => {
-            return c.timeBasedDrops?.some(d => d.benefitEdges?.some(be => be.benefit?.id === item.id));
-        });
-
-        if (camp) {
-            gameName = camp.game?.displayName || gameName;
-            gameBoxArt = getGameImageUrl(camp.game, 60, 80);
-        } else {
-            const nameMatch = allKnownCampaigns.find(c => item.name.toLowerCase().includes(c.game?.displayName?.toLowerCase()));
-            if (nameMatch) {
-                gameName = nameMatch.game?.displayName;
-                gameBoxArt = getGameImageUrl(nameMatch.game, 60, 80);
+function groupInventory(history, inProgress) {
+    // reward id -> campaign, built once instead of scanning every campaign for every reward
+    const byBenefit = new Map();
+    const images = new Map();
+    for (const c of [...allCampaigns, ...inProgress]) {
+        for (const d of (c.timeBasedDrops || [])) {
+            for (const be of (d.benefitEdges || [])) {
+                const b = be.benefit;
+                if (!b?.id) continue;
+                if (!byBenefit.has(b.id)) byBenefit.set(b.id, c);
+                if (b.imageAssetURL) images.set(b.id, b.imageAssetURL);
             }
         }
+    }
+    const gamesByName = [...allCampaigns, ...inProgress]
+        .filter(c => c.game?.displayName)
+        .map(c => ({ lower: c.game.displayName.toLowerCase(), c }));
 
-        if (inventorySearchQuery) {
-            const matchesGame = gameName.toLowerCase().includes(inventorySearchQuery);
-            const matchesReward = item.name.toLowerCase().includes(inventorySearchQuery);
-            if (!matchesGame && !matchesReward) return;
+    const groups = new Map();
+    for (const item of history) {
+        let camp = byBenefit.get(item.id);
+        if (!camp) {
+            const n = (item.name || '').toLowerCase();
+            camp = gamesByName.find(g => n.includes(g.lower))?.c;
         }
-
-        const awardDate = new Date(item.lastAwardedAt);
-        if (!groups[gameName]) {
-            groups[gameName] = { img: gameBoxArt, maxDate: awardDate, rewards: [] };
+        const name = camp?.game?.displayName || 'Other Rewards';
+        let g = groups.get(name);
+        if (!g) {
+            g = { name, img: camp ? getGameImageUrl(camp.game, 60, 80) : '', maxDate: '', rewards: [] };
+            groups.set(name, g);
         }
-        if (awardDate > groups[gameName].maxDate) groups[gameName].maxDate = awardDate;
-
-        groups[gameName].rewards.push({
-            ...item,
-            image: itemImageMap.get(item.id) || null
-        });
+        if ((item.lastAwardedAt || '') > g.maxDate) g.maxDate = item.lastAwardedAt || '';
+        let img = item.imageURL || images.get(item.id) || '';
+        if (img.startsWith('//')) img = 'https:' + img;
+        g.rewards.push({ name: item.name || 'Reward', date: item.lastAwardedAt || '', count: item.totalCount || 1, img, search: (item.name || '').toLowerCase() });
+    }
+    const list = [...groups.values()];
+    for (const g of list) g.rewards.sort((a, b) => (a.date < b.date ? 1 : -1));
+    return list.sort((a, b) => {
+        if ((a.name === 'Other Rewards') !== (b.name === 'Other Rewards')) return a.name === 'Other Rewards' ? 1 : -1;
+        return a.maxDate < b.maxDate ? 1 : -1;
     });
+}
 
-    const sortedGroupNames = Object.keys(groups).sort((a, b) => {
-        const otherName = "Other Rewards";
-        if (a === otherName && b !== otherName) return 1;
-        if (a !== otherName && b === otherName) return -1;
-        return groups[b].maxDate - groups[a].maxDate;
-    });
+function inventoryRewardHtml(r) {
+    const d = new Date(r.date);
+    const dateStr = Number.isNaN(d.getTime()) ? '' : `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getFullYear()).slice(-2)}`;
+    const icon = r.img
+        ? `<img src="${safeImgUrl(r.img)}" loading="lazy" decoding="async" alt="" style="width: 44px; height: 44px; border-radius: 8px; object-fit: contain; background: rgba(0,0,0,0.3); flex-shrink: 0;">`
+        : `<div style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; color: var(--text-secondary); background: rgba(255,255,255,0.05); border-radius: 8px; flex-shrink: 0;">${ICONS.gift(20)}</div>`;
+    return `
+        <div class="drop-item-row" style="margin-bottom: 0;">
+            ${icon}
+            <div class="drop-info">
+                <h4>${escapeHtml(r.name)}${r.count > 1 ? `<span class="inventory-count">×${r.count}</span>` : ''}</h4>
+                <div style="font-size: 11px; color: var(--text-secondary);">${dateStr}</div>
+            </div>
+        </div>`;
+}
 
-    if (sortedGroupNames.length === 0 && inventorySearchQuery) {
-        container.innerHTML = `<div style="text-align:center; padding:40px; color:var(--text-secondary);">No rewards matching "${inventorySearchQuery}".</div>`;
+function drawInventory() {
+    const container = document.getElementById('inventoryContainer');
+    if (!container || !inventoryModel) return;
+    const q = inventorySearchQuery;
+
+    const visible = [];
+    for (const g of inventoryModel.groups) {
+        const rewards = !q || g.name.toLowerCase().includes(q) ? g.rewards : g.rewards.filter(r => r.search.includes(q));
+        if (rewards.length) visible.push({ g, rewards });
+    }
+    if (!visible.length) {
+        container.innerHTML = q
+            ? `<div style="text-align:center; padding:40px; color:var(--text-secondary);">No rewards matching "${escapeHtml(q)}".</div>`
+            : '<div style="text-align:center; padding:40px; color:var(--text-secondary);">No claimed drops found in your history.</div>';
         return;
     }
 
-    const panelsHtml = sortedGroupNames.map(gn => {
-        const group = groups[gn];
-        const rewardsSorted = group.rewards.sort((a, b) => new Date(b.lastAwardedAt) - new Date(a.lastAwardedAt));
-
-        const rewardsHtml = rewardsSorted.map(r => {
-            const d = new Date(r.lastAwardedAt);
-            const dateStr = `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getFullYear()).slice(-2)}`;
-            const itemIcon = r.image
-                ? `<img src="${r.image}" style="width: 44px; height: 44px; border-radius: 8px; object-fit: contain; background: rgba(0,0,0,0.3); margin-bottom: 6px;">`
-                : `<div style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; color: var(--text-secondary); background: rgba(255,255,255,0.05); border-radius: 8px; margin-bottom: 6px;"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 12V22H4V12"/><rect x="2" y="7" width="20" height="5" rx="1"/></svg></div>`;
-
-            return `
-                <div class="drop-item-row" style="margin-bottom: 0;">
-                    ${itemIcon}
-                    <div class="drop-info">
-                        <h4>${r.name}</h4>
-                        <div style="font-size: 11px; color: var(--text-secondary);">${dateStr}</div>
-                    </div>
-                </div>
-            `;
-        }).join('');
-
-        const gameCover = group.img
-            ? `<img src="${group.img}" style="width: 44px; height: 58px; border-radius: 8px; object-fit: cover; border: 1px solid var(--border-color);">`
+    container.innerHTML = visible.map(({ g, rewards }) => {
+        const shown = Math.min(rewards.length, inventoryExpanded.get(g.name) || INVENTORY_PAGE);
+        const cover = g.img
+            ? `<img src="${safeImgUrl(g.img)}" loading="lazy" alt="" style="width: 44px; height: 58px; border-radius: 8px; object-fit: cover; border: 1px solid var(--border-color);">`
             : `<div style="width: 44px; height: 58px; background: var(--bg-tertiary); border-radius: 8px; display: flex; align-items: center; justify-content: center;">${ICONS.gamepad(22)}</div>`;
-
+        const more = rewards.length - shown;
         return `
-            <div class="farm-panel settings-panel" style="margin-bottom: 20px; width: 100%; display: flex; flex-direction: column; gap: 14px;">
+            <div class="farm-panel settings-panel inventory-group" style="margin-bottom: 20px; width: 100%; display: flex; flex-direction: column; gap: 14px;">
                 <div style="display: flex; gap: 14px; align-items: center;">
-                    ${gameCover}
+                    ${cover}
                     <div>
-                        <h3 style="margin: 0; font-size: 16px; color: white; font-weight: 800;">${gn}</h3>
-                        <p style="margin: 2px 0 0; font-size: 12px; color: var(--text-secondary);">
-                           Collected ${group.rewards.length} Drops
-                        </p>
+                        <h3 style="margin: 0; font-size: 16px; color: white; font-weight: 800;">${escapeHtml(g.name)}</h3>
+                        <p style="margin: 2px 0 0; font-size: 12px; color: var(--text-secondary);">Collected ${g.rewards.length} Drops</p>
                     </div>
                 </div>
                 <div style="display: flex; flex-direction: column; gap: 8px; width: 100%;">
-                    ${rewardsHtml}
+                    ${rewards.slice(0, shown).map(inventoryRewardHtml).join('')}
                 </div>
-            </div>
-        `;
+                ${more > 0 ? `<button class="inventory-more" data-action="inventoryMore" data-arg="${escapeHtml(g.name)}">Show ${Math.min(more, 60)} more (${more} hidden)</button>` : ''}
+            </div>`;
     }).join('');
-
-    container.innerHTML = panelsHtml;
 }
 
 function renderIdlePlaceholder() {
@@ -3524,7 +3851,7 @@ function renderIdlePlaceholder() {
                     Bot standing by. Click <b>Start Farm</b> in the sidebar or browse active campaigns to start earning Twitch drops automatically.
                 </p>
                 <div style="display: flex; gap: 12px; justify-content: center;">
-                    <button class="btn-primary" onclick="document.getElementById('btnNavCampaigns').click()" style="width: auto; padding: 10px 22px; font-size: 13px;">Browse Active Campaigns</button>
+                    <button class="btn-primary" data-action="navCampaigns" style="width: auto; padding: 10px 22px; font-size: 13px;">Browse Active Campaigns</button>
                 </div>
             </div>
         `;
@@ -3534,8 +3861,121 @@ function renderIdlePlaceholder() {
     if (dropsContainer) dropsContainer.style.display = 'none';
 }
 
+// Delegated actions used by the generated markup (see UI_ACTIONS at the top)
+Object.assign(UI_ACTIONS, {
+    inventoryMore: (name) => {
+        inventoryExpanded.set(name, (inventoryExpanded.get(name) || INVENTORY_PAGE) + 60);
+        drawInventory();
+    },
+    openCampaignLink: (id) => {
+        // The campaign page on twitch.tv has the publisher's Connect button
+        if (/^[0-9a-f-]{8,64}$/i.test(id || '')) window.electronAPI.openExternal(`https://www.twitch.tv/drops/campaigns?dropID=${id}`);
+    },
+    openChannel: (login) => {
+        if (/^[A-Za-z0-9_]{1,25}$/.test(login || '')) {
+            window.electronAPI.openExternal(`https://www.twitch.tv/${login}`);
+        }
+    },
+    toggleIgnoreGame: (name) => toggleIgnoreGame(name),
+    toggleIgnoreCampaign: (id) => toggleIgnoreCampaign(id),
+    togglePriorityGame: (name) => window.togglePriorityGame(name),
+    removePriorityGame: (name) => window.removePriorityGame(name),
+    movePriorityUp: (index) => window.movePriorityGame(parseInt(index, 10), -1),
+    movePriorityDown: (index) => window.movePriorityGame(parseInt(index, 10), 1),
+    openCampaign: (id) => {
+        const c = allCampaigns.find(x => x.id === id);
+        if (c) openPreviewDrawer(c);
+    },
+    startFarmById: (id) => startFarmActionById(id, true),
+    stopFarm: () => stopFarmAction(),
+    skipCampaign: () => skipCampaignAction(),
+    login: () => startDeviceAuthFlow(),
+    retryIntegrity: () => retryIntegrityCheck(),
+    navCampaigns: () => btnNavCampaigns && btnNavCampaigns.click()
+});
+
+// --selftest: the main process asks us to start farming and report what we do
+let selftestStatusTimer = null;
+window.electronAPI.onSelftestStart(async ({ mode }) => {
+    selftestActive = true;
+    addLog(`[Selftest] Started (${mode || 'current'} mode). Waiting for login and campaigns...`, 'system');
+    for (let i = 0; i < 60 && !(accountTokens && accountTokens.auth && allCampaigns.length); i++) {
+        await new Promise(r => setTimeout(r, 1000));
+    }
+    if (mode) {
+        // --selftest from the command line chooses the mode
+        farmAllMode = mode === 'global';
+        masterAutoFarmEnabled = true;
+        activeFarmingCampaignId = null;
+        manualOverrideId = null;
+    } else if (!masterAutoFarmEnabled && !activeFarmingCampaignId) {
+        // From the settings page: keep the user's mode, just make sure something is farmed
+        masterAutoFarmEnabled = true;
+    }
+    updateMasterAutoFarmUI();
+    runMasterFarmLoop();
+
+    const sendStatus = () => {
+        const c = allCampaigns.find(x => x.id === activeFarmingCampaignId);
+        window.electronAPI.selftestStatus({
+            campaignId: activeFarmingCampaignId,
+            campaign: c?.name || null,
+            game: c?.game?.displayName || null,
+            channelLogin: activeFarmingChannelLogin,
+            channelId: currentFarmingChannelId,
+            masterEnabled: masterAutoFarmEnabled,
+            campaignsLoaded: allCampaigns.length,
+            farmVerdict: lastFarmVerdict
+        });
+    };
+    sendStatus();
+    if (selftestStatusTimer) clearInterval(selftestStatusTimer);
+    selftestStatusTimer = setInterval(sendStatus, 10000);
+});
+
+window.electronAPI.onSelftestFinished(({ summary, farming }) => {
+    selftestActive = false;
+    if (selftestStatusTimer) { clearInterval(selftestStatusTimer); selftestStatusTimer = null; }
+    for (const line of String(summary || '').split('\n')) addLog(`[Diagnostics] ${line}`, farming ? 'success' : 'warn');
+    showToast(farming ? 'Diagnostics: farming works' : 'Diagnostics: NOT farming, see log', farming ? 'success' : 'warn');
+    const btn = document.getElementById('btnRunDiagnostics');
+    if (btn) { btn.disabled = false; btn.textContent = 'Run Check'; }
+});
+
+const btnRunDiagnostics = document.getElementById('btnRunDiagnostics');
+if (btnRunDiagnostics) {
+    btnRunDiagnostics.onclick = async () => {
+        const res = await window.electronAPI.runDiagnostics(10);
+        if (res?.error === 'ALREADY_RUNNING') return showToast('Diagnostics already running', 'info');
+        btnRunDiagnostics.disabled = true;
+        btnRunDiagnostics.textContent = `Running (${res.minutes} min)...`;
+        addLog(`[Diagnostics] ${res.minutes}-minute check started. The farm keeps running; the result appears here.`, 'system');
+    };
+}
+const btnOpenLogs = document.getElementById('btnOpenLogs');
+if (btnOpenLogs) btnOpenLogs.onclick = () => window.electronAPI.openLogsFolder();
+
+// After a reload (e.g. Logout) a hidden farm window from the previous page may still be open
+window.electronAPI.stopFarm();
+
+// The UI process crashed or hung and was reloaded by the main process: pick the farm up again
+window.electronAPI.onResumeFarm(async ({ farmAllMode: mode }) => {
+    for (let i = 0; i < 60 && !(accountTokens && accountTokens.auth && allCampaigns.length); i++) {
+        await new Promise(r => setTimeout(r, 1000));
+    }
+    if (!accountTokens || masterAutoFarmEnabled) return;
+    farmAllMode = !!mode;
+    masterAutoFarmEnabled = true;
+    activeFarmingCampaignId = null;
+    manualOverrideId = null;
+    addLog('[Recovery] The window was reloaded after a crash. Farming resumed.', 'warn');
+    updateMasterAutoFarmUI();
+    runMasterFarmLoop();
+});
+
 setupWebSocketListeners();
 updateMinViewersUI();
 updateMasterAutoFarmUI();
 updatePriorityStatsCount();
 renderIdlePlaceholder();
+initAccount();

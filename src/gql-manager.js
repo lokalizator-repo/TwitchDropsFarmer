@@ -7,6 +7,57 @@
 const fs = require('fs');
 const path = require('path');
 
+/**
+ * GQL errors from a response. Twitch answers a batched (array) request with an array
+ * of results, each with its own `errors`, so both shapes are handled.
+ */
+function collectErrors(data) {
+  if (Array.isArray(data)) {
+    return data.flatMap(d => (d && Array.isArray(d.errors)) ? d.errors : []);
+  }
+  return Array.isArray(data?.errors) ? data.errors : [];
+}
+
+function isIntegrityErrorMessage(msg) {
+  return /integrity/i.test(msg || '');
+}
+
+// Only messages that really mean "this OAuth token is not accepted".
+// Generic words like "token" or "session" are not enough: "session timed out"
+// or "service timeout" must not log the user out.
+const AUTH_ERROR_PATTERNS = [
+  /^unauthori[sz]ed$/i,
+  /unauthenticated/i,
+  /invalid oauth/i,
+  /oauth token/i,
+  /authorization token/i,
+  /"?authorization"? token is (invalid|missing)/i,
+  /login required/i
+];
+
+function isAuthErrorMessage(msg) {
+  const m = String(msg || '').trim();
+  if (!m || isIntegrityErrorMessage(m)) return false;
+  return AUTH_ERROR_PATTERNS.some(re => re.test(m));
+}
+
+/**
+ * Returns 'AUTH_EXPIRED' | 'INTEGRITY_REQUIRED' | 'HASH_EXPIRED' | null for a parsed GQL response.
+ */
+function classifyResponse(data) {
+  const items = Array.isArray(data) ? data : [data];
+  if (items.some(d => d && (d.error === 'Unauthorized' || d.status === 401))) return 'AUTH_EXPIRED';
+
+  const errors = collectErrors(data);
+  if (errors.length === 0) return null;
+  const messages = errors.map(e => String(e?.message || ''));
+
+  if (messages.some(isIntegrityErrorMessage)) return 'INTEGRITY_REQUIRED';
+  if (messages.some(isAuthErrorMessage)) return 'AUTH_EXPIRED';
+  if (messages.some(m => m.includes('PersistedQueryNotFound'))) return 'HASH_EXPIRED';
+  return null;
+}
+
 class GraphQLManager {
   constructor() {
     this.queries = {};
@@ -94,37 +145,21 @@ class GraphQLManager {
         try {
           data = JSON.parse(text);
         } catch (parseErr) {
-          if (res.status === 400 || res.status === 403) {
-            console.error(`[GQL] ${operationName}: HTTP ${res.status}`);
-            return { error: 'AUTH_EXPIRED' };
+          // A non-JSON 400/403 is usually a Twitch edge/proxy error, not a dead token.
+          // Treating it as AUTH_EXPIRED logged users out for nothing.
+          if (res.status >= 400 && res.status < 500) {
+            console.error(`[GQL] ${operationName}: HTTP ${res.status} (non-JSON body)`);
+            return { error: `HTTP_${res.status}` };
           }
           throw parseErr;
         }
 
-        if (data.error === 'Unauthorized' || data.status === 401) {
-          console.error(`[GQL] ${operationName}: Unauthorized response`);
-          return { error: 'AUTH_EXPIRED', details: data };
-        }
-
-        // Check for authentication / authorization errors
-        if (data.errors?.some(e => {
-          const msg = (e.message || '').toLowerCase();
-          return msg.includes('unauthorized') || msg.includes('authorization') || msg.includes('oauth') || msg.includes('token') || msg.includes('session');
-        })) {
-          console.error(`[GQL] ${operationName}: Authentication expired or invalid`);
-          return { error: 'AUTH_EXPIRED', details: data.errors };
-        }
-
-        // Check for integrity errors
-        if (data.errors?.some(e => e.message?.includes('integrity'))) {
-          console.error(`[GQL] ${operationName}: Integrity check failed`);
-          return { error: 'INTEGRITY_REQUIRED', details: data.errors };
-        }
-
-        // Check for persisted query not found (hash expired)
-        if (data.errors?.some(e => e.message?.includes('PersistedQueryNotFound'))) {
-          console.error(`[GQL] ${operationName}: Hash expired! Update gql-queries.json`);
-          return { error: 'HASH_EXPIRED', operationName };
+        const classified = classifyResponse(data);
+        if (classified) {
+          if (classified === 'AUTH_EXPIRED') console.error(`[GQL] ${operationName}: Authentication expired or invalid`);
+          if (classified === 'INTEGRITY_REQUIRED') console.error(`[GQL] ${operationName}: Integrity check failed`);
+          if (classified === 'HASH_EXPIRED') console.error(`[GQL] ${operationName}: Hash expired! Update gql-queries.json`);
+          return { error: classified, operationName, details: collectErrors(data) };
         }
 
         return data;
@@ -149,3 +184,6 @@ class GraphQLManager {
 }
 
 module.exports = GraphQLManager;
+module.exports.collectErrors = collectErrors;
+module.exports.classifyResponse = classifyResponse;
+module.exports.isAuthErrorMessage = isAuthErrorMessage;
