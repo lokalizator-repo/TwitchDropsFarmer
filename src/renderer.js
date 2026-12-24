@@ -756,7 +756,14 @@ let masterAutoFarmEnabled = false;
 let tokenProcessingStarted = false;
 let manualOverrideId = null;
 let currentUserId = null;
-let integritySafetyTimer = null;
+const campaignRetry = createCampaignRetry({
+    refresh(attempt) {
+        addLog('Verifying Twitch session (' + attempt + '/2)...', 'info');
+        showLoadingPlaceholder(attempt === 1 ? 'Verifying your Twitch session...' : 'Retrying Twitch verification...');
+        window.electronAPI.refreshIntegrityToken();
+    },
+    exhausted: showIntegrityFailedUI
+});
 
 function fixTwitchUrl(url, w, h) {
     if (!url) return '';
@@ -1594,7 +1601,7 @@ window.removePriorityGame = (game) => {
 };
 
 function renderPriorityGrid(searchTerm = '') {
-    if (!priorityGameGrid) return;
+    if (!priorityGameGrid || campaignPlaceholderActive()) return;
     // Lives on the settings page: rendered when that page is opened
     if (viewSettings && viewSettings.style.display === 'none') return;
 
@@ -2325,6 +2332,10 @@ async function runMasterFarmLoop() {
     }
 }
 
+function campaignPlaceholderActive() {
+    return campaignRetry.pending || campaignRetry.failed || (isFetchingCampaigns && !allCampaigns.length);
+}
+
 function showLoadingPlaceholder(message = "Synchronizing session with Twitch...") {
     const loadingHtml = `
       <div class="empty-state fade-in" style="text-align: center; padding: 25px 20px;">
@@ -2337,12 +2348,15 @@ function showLoadingPlaceholder(message = "Synchronizing session with Twitch..."
     const container = document.getElementById('campaignsContainer');
     if (container && (!allCampaigns || allCampaigns.length === 0)) {
         container.innerHTML = loadingHtml;
+        if (priorityGameGrid) priorityGameGrid.innerHTML = loadingHtml;
+        const hero = getEl('heroMonitorCard');
+        if (hero && !activeFarmingCampaignId && !browsedCampaignId) hero.innerHTML = loadingHtml;
     }
 }
 
 async function fetchAndUpdateCampaigns() {
     if (!accountTokens) return false;
-    if (isFetchingCampaigns) return false;
+    if (isFetchingCampaigns || campaignRetry.pending) return false;
 
     isFetchingCampaigns = true;
     updateMasterAutoFarmUI();
@@ -2356,18 +2370,7 @@ async function fetchAndUpdateCampaigns() {
             return false;
         }
         if (response.error === 'INTEGRITY_REQUIRED') {
-            addLog('[Security] Initializing Twitch security token in background...', 'info');
-            window.electronAPI.refreshIntegrityToken();
-            showLoadingPlaceholder("Validating security token in background...");
-
-            if (integritySafetyTimer) clearTimeout(integritySafetyTimer);
-            integritySafetyTimer = setTimeout(() => {
-                const c = document.getElementById('campaignsContainer');
-                if (c && (!allCampaigns || allCampaigns.length === 0)) {
-                    showIntegrityFailedUI();
-                }
-            }, 14000);
-
+            campaignRetry.request();
             return false;
         }
         let userData;
@@ -2384,6 +2387,7 @@ async function fetchAndUpdateCampaigns() {
             return false;
         }
 
+        campaignRetry.reset();
         const rawCampaigns = userData.dropCampaigns || [];
         const sessionFromCampaign = userData.dropCurrentSession || null;
         if (sessionFromCampaign && sessionFromCampaign.game) {
@@ -2513,7 +2517,8 @@ async function fetchAndUpdateCampaigns() {
     } finally {
         isFetchingCampaigns = false;
         updateMasterAutoFarmUI();
-        if (!allCampaigns || allCampaigns.length === 0) {
+        if (!allCampaigns.length && !campaignRetry.pending && !campaignRetry.failed && accountTokens) {
+            renderPriorityGrid();
             renderCampaignsListItems();
             renderIdlePlaceholder();
         }
@@ -2540,18 +2545,13 @@ const initialLoginBtn = document.getElementById('loginBtn');
 if (initialLoginBtn) initialLoginBtn.onclick = login;
 
 function showIntegrityFailedUI() {
-    addLog('[Security] Automatic security check resolution failed. Twitch login required.', 'error');
-    if (integritySafetyTimer) {
-        clearTimeout(integritySafetyTimer);
-        integritySafetyTimer = null;
-    }
-
+    addLog('Twitch verification failed twice. Retry or sign in again.', 'error');
     const errorHtml = `
       <div style="background: rgba(239, 68, 68, 0.08); border: 1px solid var(--danger); padding: 24px; border-radius: 16px; text-align: center; margin: 20px auto; max-width: 500px;" class="fade-in">
           <div style="display: flex; justify-content: center; margin-bottom: 10px;">${ICONS.lock(44)}</div>
           <h3 style="color: var(--danger); margin-bottom: 8px; font-size: 18px; font-weight: 700;">Security Check Required</h3>
           <p style="font-size: 13px; margin-bottom: 18px; color: var(--text-secondary);">
-            Twitch security token could not be refreshed automatically. Interactive login required.
+            Twitch could not verify your session. Retry or sign in again.
           </p>
           <div style="display: flex; gap: 10px; justify-content: center;">
             <button class="btn-primary" data-action="login" style="padding: 8px 18px; width: auto;">Log In Again</button>
@@ -2563,21 +2563,22 @@ function showIntegrityFailedUI() {
     const container = document.getElementById('campaignsContainer');
     if (container) container.innerHTML = errorHtml;
 
-    const farmPanel = document.getElementById('farmPanel');
-    if (farmPanel) farmPanel.innerHTML = errorHtml;
+    if (priorityGameGrid) priorityGameGrid.innerHTML = errorHtml;
+    const hero = getEl('heroMonitorCard');
+    if (hero && !activeFarmingCampaignId && !browsedCampaignId) hero.innerHTML = errorHtml;
 }
 
 function retryIntegrityCheck() {
     addLog('Retrying security token refresh...', 'system');
-    tokenProcessingStarted = false;
-    window.electronAPI.refreshIntegrityToken();
-    fetchAndUpdateCampaigns();
+    if (!accountTokens || campaignRetry.pending) return;
+    campaignRetry.reset();
+    campaignRetry.request();
 }
 window.retryIntegrityCheck = retryIntegrityCheck;
 
 window.electronAPI.onIntegrityRefreshFailed((data) => {
     console.warn("Integrity refresh failed:", data);
-    showIntegrityFailedUI();
+    campaignRetry.retry();
 });
 
 function handleAuthExpired() {
@@ -2586,6 +2587,7 @@ function handleAuthExpired() {
     showToast('Twitch session expired. Please log in again.', 'error');
     desktopNotify('Twitch session expired', 'Farming stopped. Open the app and log in again.');
 
+    campaignRetry.reset();
     accountTokens = null;
     window.electronAPI.clearTokens().catch(() => {});
 
@@ -2638,10 +2640,7 @@ async function processTokens(tokens, verifiedUser = null) {
     tokenProcessingStarted = true;
     accountTokens = tokens;
 
-    if (integritySafetyTimer) {
-        clearTimeout(integritySafetyTimer);
-        integritySafetyTimer = null;
-    }
+    campaignRetry.reset();
     addLog(`Tokens captured and saved`, 'system');
 
     let displayName = 'Connected';
@@ -2694,6 +2693,7 @@ async function processTokens(tokens, verifiedUser = null) {
             manualOverrideId = null;
             haltCurrentFarmWorker();
             if (farmingInterval) { clearInterval(farmingInterval); farmingInterval = null; }
+            campaignRetry.reset();
             accountTokens = null;
             try { await window.electronAPI.wsDisconnect(); } catch (e) {}
             try { await window.electronAPI.clearTokens(); } catch (e) {}
@@ -2708,7 +2708,7 @@ async function processTokens(tokens, verifiedUser = null) {
     }
 
     const campaignsContainer = document.getElementById('campaignsContainer');
-    if (campaignsContainer) campaignsContainer.innerHTML = '<p style="color: var(--text-secondary);">Loading campaigns from Twitch...</p>';
+    showLoadingPlaceholder();
 
     const success = await fetchAndUpdateCampaigns();
 
@@ -2740,11 +2740,8 @@ window.electronAPI.onTokenCaptured(async (data) => {
     }
     persistTokens();
 
-    if (data.integrity && data.integrity !== oldIntegrity) {
-        if (integritySafetyTimer) {
-            clearTimeout(integritySafetyTimer);
-            integritySafetyTimer = null;
-        }
+    if (data.integrity && (data.integrity !== oldIntegrity || campaignRetry.pending)) {
+        campaignRetry.ready();
         addLog('[Security] Security token refreshed.', 'system');
         if (!tokenProcessingStarted) {
             processTokens(accountTokens);
@@ -2967,6 +2964,7 @@ document.addEventListener('keydown', (e) => {
 
 let lastCampaignsMarkup = '';
 function renderCampaignsListItems() {
+    if (campaignPlaceholderActive()) return;
     const campaignsContainer = document.getElementById('campaignsContainer');
     if (!campaignsContainer) return;
 
@@ -4097,6 +4095,7 @@ function drawInventory() {
 }
 
 function renderIdlePlaceholder() {
+    if (campaignPlaceholderActive()) return;
     if (activeFarmingCampaignId || browsedCampaignId) return;
 
     const heroCard = getEl('heroMonitorCard');
