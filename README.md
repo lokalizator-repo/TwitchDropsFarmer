@@ -54,15 +54,19 @@ Settings and your Twitch login are kept in `%APPDATA%\twitch-drop-farmer`, so a 
 
 ### Control Hub
 
-The current stream, drop progress, and activity log.
+The active stream, progress toward the next reward, and weekly farming stats.
 
-![Control Hub](docs/screenshots/control-hub.png)
+![Control Hub showing an active Path of Exile 2 stream and drop progress](docs/screenshots/control-hub.png)
 
 ### Campaigns
 
 Available campaigns and their rewards.
 
-![Campaigns](docs/screenshots/campaigns.png)
+![Active campaigns sorted by end time](docs/screenshots/campaigns.png)
+
+Open a campaign to see its rewards and watch time requirements, start farming, or set a priority.
+
+![Path of Exile 2 campaign with its reward details open](docs/screenshots/preview.png)
 
 ### Inventory
 
