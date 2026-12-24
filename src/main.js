@@ -441,6 +441,20 @@ function setupFarmWindowFilter() {
 }
 let farmBlockedRequests = 0;
 
+function setupLoginPermissions() {
+  session.defaultSession.webRequest.onHeadersReceived({ urls: ['https://*.twitch.tv/*'] }, (details, callback) => {
+    if (!loginWindow || details.webContentsId !== loginWindow.webContents.id || details.resourceType !== 'mainFrame') {
+      callback({});
+      return;
+    }
+    // Twitch requests a passkey on page load, covering the password form with Windows Security.
+    const headers = details.responseHeaders || {};
+    const key = Object.keys(headers).find(name => name.toLowerCase() === 'permissions-policy') || 'Permissions-Policy';
+    headers[key] = [...(headers[key] || []), 'publickey-credentials-get=()'];
+    callback({ responseHeaders: headers });
+  });
+}
+
 function setupTokenCapture() {
   session.defaultSession.webRequest.onBeforeSendHeaders(
     { urls: ['*://gql.twitch.tv/gql'] },
@@ -594,6 +608,7 @@ if (gotSingleInstanceLock) {
   app.whenReady().then(() => {
     initFileLog()
     updater.cleanupOldExecutable(process.env.PORTABLE_EXECUTABLE_FILE)
+    setupLoginPermissions()
     setupTokenCapture()
     setupFarmWindowFilter()
     createWindow()
@@ -647,7 +662,7 @@ ipcMain.handle('twitch-login', (event) => {
           type: 'info',
           title: 'Twitch Login',
           message: 'Use your Twitch email or username to sign in.',
-          detail: 'Google sign-in and external pages are unavailable in this window. If Windows asks for a passkey, you can cancel that prompt to use your password.',
+          detail: 'Google sign-in, passkeys and external pages are unavailable in this window.',
           buttons: ['OK']
         });
       } finally {
