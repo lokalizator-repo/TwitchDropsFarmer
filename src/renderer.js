@@ -1017,7 +1017,7 @@ async function initAccount() {
         if (stored && stored.auth) {
             accountTokens = stored;
             showLoadingPlaceholder();
-            processTokens(accountTokens, true);
+            processTokens(accountTokens);
         }
     } catch (e) {
         console.error('Failed to load stored tokens:', e);
@@ -2521,183 +2521,23 @@ async function fetchAndUpdateCampaigns() {
     }
 }
 
-let deviceAuthPollInterval = null;
-let deviceAutoOpenTimerInterval = null;
-let deviceAuthFlowId = 0;
-let currentVerificationUrl = '';
-let currentDeviceUserCode = '';
-
-async function startDeviceAuthFlow() {
-    // Any older flow (double click, "Log In Again") is cancelled by this id
-    const flowId = ++deviceAuthFlowId;
-    const modal = document.getElementById('deviceAuthModal');
-    const codeDisplay = document.getElementById('deviceCodeDisplay');
-    const statusText = document.getElementById('deviceAuthStatusText');
-
-    if (!modal || !codeDisplay) return;
-
-    modal.style.display = 'flex';
-    codeDisplay.innerText = 'LOADING...';
-    if (statusText) statusText.innerText = 'Requesting activation code from Twitch...';
-
-    if (deviceAuthPollInterval) {
-        clearInterval(deviceAuthPollInterval);
-        deviceAuthPollInterval = null;
-    }
-    if (deviceAutoOpenTimerInterval) {
-        clearInterval(deviceAutoOpenTimerInterval);
-        deviceAutoOpenTimerInterval = null;
-    }
-
+async function login() {
     try {
-        const data = await window.electronAPI.requestDeviceCode();
-        if (flowId !== deviceAuthFlowId) return; // superseded by a newer flow or the modal was closed
-        if (data.error || !data.user_code) {
-            if (statusText) statusText.innerText = `Error: ${data.error || 'Failed to request activation code'}`;
-            return;
-        }
-
-        currentDeviceUserCode = data.user_code;
-        currentVerificationUrl = data.verification_uri || `https://www.twitch.tv/activate?device-code=${data.user_code}`;
-
-        codeDisplay.innerText = currentDeviceUserCode;
-        if (statusText) statusText.innerText = 'Waiting for authorization on Twitch...';
-        addLog(`[DeviceAuth] Activation code: ${currentDeviceUserCode}`, 'system');
-
-        let countdownSec = 3;
-        const timerContainer = document.getElementById('deviceAutoOpenTimer');
-
-        if (timerContainer) {
-            timerContainer.innerHTML = `Opening browser in <span id="autoOpenCountdown">${countdownSec}</span>s...`;
-            timerContainer.style.display = 'block';
-        }
-
-        deviceAutoOpenTimerInterval = setInterval(() => {
-            countdownSec--;
-            const countSpan = document.getElementById('autoOpenCountdown');
-            if (countSpan) countSpan.innerText = countdownSec;
-
-            if (countdownSec <= 0) {
-                clearInterval(deviceAutoOpenTimerInterval);
-                deviceAutoOpenTimerInterval = null;
-                const timerC = document.getElementById('deviceAutoOpenTimer');
-                if (timerC) timerC.innerText = 'Browser opened!';
-                if (currentVerificationUrl) {
-                    window.electronAPI.openExternal(currentVerificationUrl);
-                }
-            }
-        }, 1000);
-
-        const pollInterval = Math.max((data.interval || 5) * 1000, 3000);
-        let pollInFlight = false;
-        const myPollInterval = setInterval(async () => {
-            if (flowId !== deviceAuthFlowId) {
-                clearInterval(myPollInterval);
-                return;
-            }
-            if (pollInFlight) return;
-            pollInFlight = true;
-            try {
-                const tokenRes = await window.electronAPI.pollDeviceToken(data.device_code);
-                if (flowId !== deviceAuthFlowId) return;
-                if (tokenRes.access_token) {
-                    clearInterval(deviceAuthPollInterval);
-                    deviceAuthPollInterval = null;
-                    if (deviceAutoOpenTimerInterval) {
-                        clearInterval(deviceAutoOpenTimerInterval);
-                        deviceAutoOpenTimerInterval = null;
-                    }
-
-                    modal.style.display = 'none';
-                    addLog('Twitch Device Authorization successful!', 'farm');
-                    showToast('Logged in to Twitch successfully!', 'success');
-
-                    const tokens = {
-                        auth: `OAuth ${tokenRes.access_token}`,
-                        clientId: 'kimne78kx3ncx6brgo4mv6wki5h1ko',
-                        integrity: accountTokens?.integrity || '',
-                        deviceId: accountTokens?.deviceId || ''
-                    };
-                    tokenProcessingStarted = false;
-                    // Saves the token in the main process, which also signs the hidden
-                    // twitch.tv windows in (auth-token cookie) before processTokens starts farming
-                    try { await window.electronAPI.saveTokens(tokens); } catch (e) { console.error(e); }
-                    processTokens(tokens);
-                } else if (tokenRes.error && tokenRes.error !== 'authorization_pending' && tokenRes.error !== 'slow_down' &&
-                           tokenRes.message !== 'authorization_pending') {
-                    clearInterval(deviceAuthPollInterval);
-                    deviceAuthPollInterval = null;
-                    if (deviceAutoOpenTimerInterval) {
-                        clearInterval(deviceAutoOpenTimerInterval);
-                        deviceAutoOpenTimerInterval = null;
-                    }
-                    if (statusText) statusText.innerText = `Error: ${tokenRes.error_description || tokenRes.error}`;
-                    addLog(`[DeviceAuth] Error: ${tokenRes.error}`, 'error');
-                    showToast(`Auth Error: ${tokenRes.error}`, 'error');
-                }
-            } catch (e) {
-                console.error("Device token poll exception:", e);
-            } finally {
-                pollInFlight = false;
-            }
-        }, pollInterval);
-        deviceAuthPollInterval = myPollInterval;
-
-    } catch (e) {
-        if (statusText) statusText.innerText = `Failed: ${e.message}`;
-        addLog(`[DeviceAuth] Exception: ${e.message}`, 'error');
+        const result = await window.electronAPI.login();
+        if (!result) return;
+        if (result.error) throw new Error(result.error);
+        const { tokens, user } = result;
+        if (!await window.electronAPI.saveTokens(tokens)) throw new Error('Could not save the Twitch session.');
+        tokenProcessingStarted = false;
+        await processTokens(tokens, user);
+    } catch (error) {
+        showToast(error.message, 'error');
+        addLog(error.message, 'error');
     }
 }
-
-function closeDeviceAuthModal() {
-    deviceAuthFlowId++; // cancels a flow still waiting for its device code
-    if (deviceAuthPollInterval) {
-        clearInterval(deviceAuthPollInterval);
-        deviceAuthPollInterval = null;
-    }
-    if (deviceAutoOpenTimerInterval) {
-        clearInterval(deviceAutoOpenTimerInterval);
-        deviceAutoOpenTimerInterval = null;
-    }
-    const modal = document.getElementById('deviceAuthModal');
-    if (modal) modal.style.display = 'none';
-}
-
-window.startDeviceAuthFlow = startDeviceAuthFlow;
-window.closeDeviceAuthModal = closeDeviceAuthModal;
-
-const btnOpenActivateUrl = document.getElementById('btnOpenActivateUrl');
-if (btnOpenActivateUrl) {
-    btnOpenActivateUrl.onclick = () => {
-        if (deviceAutoOpenTimerInterval) {
-            clearInterval(deviceAutoOpenTimerInterval);
-            deviceAutoOpenTimerInterval = null;
-        }
-        const timerC = document.getElementById('deviceAutoOpenTimer');
-        if (timerC) timerC.innerText = 'Browser opened!';
-        if (currentVerificationUrl) window.electronAPI.openExternal(currentVerificationUrl);
-    };
-}
-
-const btnCopyDeviceCode = document.getElementById('btnCopyDeviceCode');
-if (btnCopyDeviceCode) {
-    btnCopyDeviceCode.onclick = () => {
-        if (currentDeviceUserCode) {
-            navigator.clipboard.writeText(currentDeviceUserCode);
-            btnCopyDeviceCode.innerHTML = `${ICONS.check(13)} Copied!`;
-            showToast('Code copied to clipboard', 'info');
-            setTimeout(() => { btnCopyDeviceCode.innerHTML = `${ICONS.copy(13)} Copy Code`; }, 2000);
-        }
-    };
-}
-
-const btnCloseDeviceAuthModal = document.getElementById('btnCloseDeviceAuthModal');
-if (btnCloseDeviceAuthModal) btnCloseDeviceAuthModal.onclick = closeDeviceAuthModal;
 
 const initialLoginBtn = document.getElementById('loginBtn');
-if (initialLoginBtn) {
-    initialLoginBtn.onclick = () => startDeviceAuthFlow();
-}
+if (initialLoginBtn) initialLoginBtn.onclick = login;
 
 function showIntegrityFailedUI() {
     addLog('[Security] Automatic security check resolution failed. Twitch login required.', 'error');
@@ -2791,13 +2631,12 @@ function handleAuthExpired() {
     }
 }
 
-async function processTokens(tokens, fromStorage = false) {
+async function processTokens(tokens, verifiedUser = null) {
     if (!tokens || !tokens.auth || !tokens.auth.includes('OAuth')) return;
     if (tokenProcessingStarted) return;
 
     tokenProcessingStarted = true;
     accountTokens = tokens;
-    if (!fromStorage) persistTokens();
 
     if (integritySafetyTimer) {
         clearTimeout(integritySafetyTimer);
@@ -2808,8 +2647,7 @@ async function processTokens(tokens, fromStorage = false) {
     let displayName = 'Connected';
     let avatarUrl = '';
     try {
-        const userRes = await window.electronAPI.getUserInfo(tokens);
-        const user = userRes?.data?.currentUser;
+        const user = verifiedUser || (await window.electronAPI.getUserInfo(tokens))?.data?.currentUser;
         if (user) {
             displayName = user.displayName || user.login || 'User';
             avatarUrl = user.profileImageURL || '';
@@ -2888,15 +2726,7 @@ async function processTokens(tokens, fromStorage = false) {
 window.electronAPI.onTokenCaptured(async (data) => {
     if (!data) return;
 
-    // Not logged in: the app session comes from the device-code login only.
-    // A captured web token is used just when we have nothing else.
-    if (!accountTokens || !accountTokens.auth) {
-        if (!data.auth) return;
-        accountTokens = { auth: data.auth, integrity: data.integrity || '', clientId: data.clientId || '', deviceId: data.deviceId || '' };
-        persistTokens();
-        processTokens(accountTokens);
-        return;
-    }
+    if (!accountTokens?.auth || (data.auth && data.auth !== accountTokens.auth)) return;
 
     const oldIntegrity = accountTokens.integrity;
 
@@ -2917,7 +2747,7 @@ window.electronAPI.onTokenCaptured(async (data) => {
         }
         addLog('[Security] Security token refreshed.', 'system');
         if (!tokenProcessingStarted) {
-            processTokens(accountTokens, true);
+            processTokens(accountTokens);
         } else {
             await fetchAndUpdateCampaigns();
         }
@@ -4321,7 +4151,7 @@ Object.assign(UI_ACTIONS, {
     startFarmById: (id) => startFarmActionById(id, true),
     stopFarm: () => stopFarmAction(),
     skipCampaign: () => skipCampaignAction(),
-    login: () => startDeviceAuthFlow(),
+    login,
     retryIntegrity: () => retryIntegrityCheck(),
     navCampaigns: () => btnNavCampaigns && btnNavCampaigns.click()
 });

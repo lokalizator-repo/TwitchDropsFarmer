@@ -7,7 +7,7 @@ const { fileURLToPath } = require('node:url')
 const TwitchWebSocketManager = require('./websocket-manager')
 const GraphQLManager = require('./gql-manager')
 const DiscordRPCManager = require('./discord-rpc-manager')
-const { isAllowedExternalUrl } = require('./url-policy')
+const { isAllowedExternalUrl, isTwitchLoginUrl } = require('./url-policy')
 const { parseSelftestArgs, createSelftest } = require('./selftest')
 const { classifyResponse } = GraphQLManager
 
@@ -307,19 +307,16 @@ async function writeStoredTokens(tokens) {
       record = { encrypted: false, data: tokens };
     }
     fs.writeFileSync(tokenStorePath, JSON.stringify(record), 'utf8');
+    return true;
   } catch (e) {
     console.error('[Auth] Failed to store tokens:', e.message);
+    return false;
   }
 }
 
 // ============================================================
 // twitch.tv web session for the hidden windows
 // ------------------------------------------------------------
-// The device-code login only gives us an OAuth token. The hidden farm / claim /
-// integrity windows load twitch.tv in the default session and are only signed in
-// if that session has the `auth-token` cookie. Without it they watch as a guest
-// and guests earn no drops.
-// ============================================================
 function tokenFromAuth(auth) {
   return String(auth || '').replace(/^OAuth\s+/i, '').trim();
 }
@@ -385,7 +382,7 @@ ipcMain.handle('auth-save-tokens', async (event, tokens) => {
   const clean = sanitizeTokens(tokens);
   if (!clean || !clean.auth) return false;
   const previous = await readStoredTokens();
-  await writeStoredTokens(clean);
+  if (!await writeStoredTokens(clean)) return false;
   if (!previous || previous.auth !== clean.auth) {
     invalidateInventoryCache();
   }
@@ -458,6 +455,12 @@ function setupTokenCapture() {
       if (farmWin && !farmWin.isDestroyed() && details.webContentsId === farmWin.webContents.id) {
         if (validAuth) farmGqlStats.withAuth++;
         else farmGqlStats.guest++;
+      }
+
+      if (loginWindow && details.webContentsId === loginWindow.webContents.id) {
+        callback({ requestHeaders: h });
+        if (validAuth) loginWindow.verify({ auth: validAuth, integrity, clientId, deviceId });
+        return;
       }
 
       if (validAuth || integrity) {
@@ -611,34 +614,60 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
-/**
- * IPC Handlers for Device Authorization Flow & Twitch GraphQL operations
- */
+let loginWindow = null;
 
-ipcMain.handle('request-device-code', async () => {
-  try {
-    const res = await fetch('https://id.twitch.tv/oauth2/device', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: `client_id=${TWITCH_WEB_CLIENT_ID}&scopes=`
-    });
-    return await res.json();
-  } catch (e) {
-    return { error: e.message };
+ipcMain.handle('twitch-login', (event) => {
+  if (event.sender !== mainWindow.webContents) return;
+  if (loginWindow) {
+    loginWindow.focus();
+    return;
   }
-});
 
-ipcMain.handle('poll-device-token', async (event, deviceCode) => {
-  try {
-    const res = await fetch('https://id.twitch.tv/oauth2/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: `client_id=${TWITCH_WEB_CLIENT_ID}&device_code=${encodeURIComponent(deviceCode)}&grant_type=urn:ietf:params:oauth:grant-type:device_code`
-    });
-    return await res.json();
-  } catch (e) {
-    return { error: e.message };
+  const win = new BrowserWindow({
+    parent: mainWindow,
+    modal: true,
+    width: 920,
+    height: 780,
+    autoHideMenuBar: true,
+    title: 'Twitch Login',
+    backgroundColor: '#0e0e10',
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false }
+  });
+  loginWindow = win;
+  const contents = win.webContents;
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  function restrictNavigation(event, url) {
+    if (!isTwitchLoginUrl(url)) event.preventDefault();
   }
+  contents.on('will-navigate', restrictNavigation);
+  contents.on('will-redirect', restrictNavigation);
+
+  return new Promise(resolve => {
+    let verifying = false;
+    function finish(result) {
+      if (loginWindow !== win) return;
+      loginWindow = null;
+      resolve(result);
+      if (!win.isDestroyed()) win.destroy();
+    }
+    win.once('closed', () => finish(null));
+    contents.once('render-process-gone', () => finish({ error: 'Twitch login window closed unexpectedly.' }));
+    win.verify = async tokens => {
+      if (verifying) return;
+      verifying = true;
+      try {
+        const response = await gql.execute('GetUserInfo', {}, buildHeaders(tokens));
+        const user = response?.data?.currentUser;
+        if (user?.id) finish({ tokens, user });
+        else finish({ error: response?.error || 'Twitch could not verify your account. Please try again.' });
+      } catch {
+        finish({ error: 'Could not reach Twitch to verify your account.' });
+      }
+    };
+    win.loadURL('https://www.twitch.tv/login').catch(error => {
+      if (error.code !== 'ERR_ABORTED') finish({ error: 'Could not open Twitch. ' + error.code });
+    });
+  });
 });
 
 ipcMain.handle('get-user-info', async (event, tokens) => {

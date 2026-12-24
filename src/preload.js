@@ -8,8 +8,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     if (value && (value.auth || value.integrity)) callback(value)
   }),
   onIntegrityRefreshFailed: (callback) => ipcRenderer.on('integrity-refresh-failed', (_event, value) => callback(value)),
-  requestDeviceCode: () => ipcRenderer.invoke('request-device-code'),
-  pollDeviceToken: (deviceCode) => ipcRenderer.invoke('poll-device-token', deviceCode),
+  login: () => ipcRenderer.invoke('twitch-login'),
   loadTokens: () => ipcRenderer.invoke('auth-load-tokens'),
   saveTokens: (tokens) => ipcRenderer.invoke('auth-save-tokens', tokens),
   clearTokens: () => ipcRenderer.invoke('auth-clear-tokens'),

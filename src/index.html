@@ -551,50 +551,6 @@
   <!-- TOAST CONTAINER -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <!-- Device Authorization Modal -->
-  <div id="deviceAuthModal" class="modal-overlay" style="display: none;">
-    <div class="modal-card">
-      <div class="modal-header" style="text-align: center;">
-        <div style="display: flex; justify-content: center; margin-bottom: 6px;">
-          <svg width="42" height="42" viewBox="0 0 24 24" class="svg-icon icon-tv"><rect x="2" y="7" width="20" height="15" rx="2" fill="rgba(145, 70, 255, 0.25)" stroke="#a855f7" stroke-width="2"/><polyline points="17 2 12 7 7 2" stroke="#c084fc" stroke-width="2" stroke-linecap="round"/></svg>
-        </div>
-        <h2 style="margin: 0; font-size: 22px; font-weight: 800; color: #fff;">Twitch Login</h2>
-      </div>
-
-      <div class="modal-body" style="margin: 20px 0; text-align: center;">
-        <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--text-secondary); margin-bottom: 8px;">Your Activation Code</div>
-        <div id="deviceCodeDisplay" class="device-code-box">——</div>
-
-        <div id="deviceAutoOpenTimer" style="font-size: 13px; color: var(--accent-hover); margin-top: 6px; font-weight: 600;">
-          Opening browser in <span id="autoOpenCountdown">3</span>s...
-        </div>
-        
-        <div style="margin-top: 16px;">
-          <div style="font-size: 12px; color: var(--text-secondary); margin-bottom: 8px;">
-            Didn't open automatically? Click below:
-          </div>
-          <div style="display: flex; gap: 10px; justify-content: center;">
-            <button id="btnOpenActivateUrl" class="btn-primary" style="padding: 10px 18px; font-weight: 700; font-size: 13px; width: auto; display: inline-flex; align-items: center; gap: 6px;">
-              <svg width="14" height="14" viewBox="0 0 24 24" class="svg-icon icon-link"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" fill="none" stroke="#60a5fa" stroke-width="2" stroke-linecap="round"/><polyline points="15 3 21 3 21 9" fill="none" stroke="#60a5fa" stroke-width="2" stroke-linecap="round"/><line x1="10" y1="14" x2="21" y2="3" stroke="#60a5fa" stroke-width="2" stroke-linecap="round"/></svg> Open twitch.tv/activate
-            </button>
-            <button id="btnCopyDeviceCode" class="btn-secondary" style="padding: 10px 14px; font-size: 12px; width: auto; display: inline-flex; align-items: center; gap: 6px;">
-              <svg width="13" height="13" viewBox="0 0 24 24" class="svg-icon icon-copy"><rect x="9" y="9" width="13" height="13" rx="2" fill="rgba(56, 189, 248, 0.2)" stroke="#38bdf8" stroke-width="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" stroke="#38bdf8" stroke-width="2" fill="none"/></svg> Copy Code
-            </button>
-          </div>
-        </div>
-
-        <div style="display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 12px; color: var(--accent-hover); margin-top: 18px;">
-          <div class="spinner-sm"></div>
-          <span id="deviceAuthStatusText">Waiting for authorization on Twitch...</span>
-        </div>
-      </div>
-
-      <div class="modal-footer" style="display: flex; justify-content: flex-end; align-items: center; margin-top: 15px; border-top: 1px solid var(--border-color); padding-top: 15px;">
-        <button id="btnCloseDeviceAuthModal" class="btn-secondary" style="padding: 8px 18px; font-size: 13px; width: auto;">Cancel</button>
-      </div>
-    </div>
-  </div>
-
   <!-- MIN VIEWERS MODAL -->
   <div id="minViewersModal" class="modal-overlay" style="display: none;">
     <div class="modal-card" style="max-width: 400px; padding: 32px 28px; text-align: center; border-radius: 24px; border: 1px solid rgba(145, 70, 255, 0.25); background: linear-gradient(180deg, #11121c 0%, #090a0f 100%);">

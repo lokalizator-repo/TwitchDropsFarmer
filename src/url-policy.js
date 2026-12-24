@@ -20,4 +20,10 @@ function isAllowedExternalUrl(raw) {
   return ALLOWED_EXTERNAL_DOMAINS.some(domain => host === domain || host.endsWith(`.${domain}`));
 }
 
-module.exports = { isAllowedExternalUrl, ALLOWED_EXTERNAL_DOMAINS };
+function isTwitchLoginUrl(raw) {
+  if (!isAllowedExternalUrl(raw)) return false;
+  const { origin } = new URL(raw);
+  return ['https://www.twitch.tv', 'https://id.twitch.tv', 'https://passport.twitch.tv'].includes(origin);
+}
+
+module.exports = { isTwitchLoginUrl, isAllowedExternalUrl, ALLOWED_EXTERNAL_DOMAINS };
