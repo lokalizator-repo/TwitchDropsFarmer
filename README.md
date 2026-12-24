@@ -19,7 +19,7 @@ Choose the games you want drops for, set their priority, and let the app find a 
 ## Getting started
 
 1. Download `TwitchDropsFarmer_vX.Y.Z.exe` from the [latest release](https://github.com/lokalizator-repo/TwitchDropsFarmer/releases/latest) and run it. It's a single portable file, so there's no installer.
-2. Click **Login** and sign in to Twitch.
+2. Click **Login** and enter your Twitch email or username in the Twitch window. Google sign-in is unavailable in this window. If Windows prompts for a passkey, cancel the prompt to use your password instead.
 3. Choose **Priority** to farm games from your priority list, or **Global** to farm available campaigns.
 4. Click **Start Farm**. Progress and stream activity appear in the Control Hub.
 

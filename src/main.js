@@ -1,4 +1,4 @@
-const { app, BrowserWindow, session, ipcMain, Tray, Menu, nativeImage, shell, safeStorage, Notification } = require('electron')
+const { app, BrowserWindow, session, ipcMain, Tray, Menu, nativeImage, shell, safeStorage, Notification, dialog } = require('electron')
 const { createFileLogger } = require('./file-logger')
 const path = require('node:path')
 const fs = require('fs')
@@ -629,15 +629,40 @@ ipcMain.handle('twitch-login', (event) => {
     width: 920,
     height: 780,
     autoHideMenuBar: true,
-    title: 'Twitch Login',
+    title: 'Twitch Login — Sign in with your Twitch email or username',
     backgroundColor: '#0e0e10',
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false }
   });
   loginWindow = win;
   const contents = win.webContents;
-  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.on('page-title-updated', event => event.preventDefault());
+  let showingHelp = false;
+  function showLoginHelp() {
+    if (showingHelp) return;
+    showingHelp = true;
+    setImmediate(async () => {
+      try {
+        if (win.isDestroyed()) return;
+        await dialog.showMessageBox(win, {
+          type: 'info',
+          title: 'Twitch Login',
+          message: 'Use your Twitch email or username to sign in.',
+          detail: 'Google sign-in and external pages are unavailable in this window. If Windows asks for a passkey, you can cancel that prompt to use your password.',
+          buttons: ['OK']
+        });
+      } finally {
+        showingHelp = false;
+      }
+    });
+  }
+  contents.setWindowOpenHandler(() => {
+    showLoginHelp();
+    return { action: 'deny' };
+  });
   function restrictNavigation(event, url) {
-    if (!isTwitchLoginUrl(url)) event.preventDefault();
+    if (isTwitchLoginUrl(url)) return;
+    event.preventDefault();
+    showLoginHelp();
   }
   contents.on('will-navigate', restrictNavigation);
   contents.on('will-redirect', restrictNavigation);
